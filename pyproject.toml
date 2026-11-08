@@ -1,0 +1,56 @@
+[project]
+name = "ctpa-triage"
+version = "0.1.0"
+description = "Pulmonary embolism worklist prioritization on CT pulmonary angiography, with abstention and external validation."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Aleksandar Tanev" }]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "typer>=0.28.0",
+]
+
+[project.scripts]
+ctpa-triage = "ctpa_triage.cli:app"
+
+[build-system]
+requires = ["uv_build>=0.12.4,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "commitizen>=4.19.3",
+    "mypy>=2.4.1",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.4",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "N", "SIM", "RUF", "PTH", "C4", "PT"]
+
+[tool.mypy]
+strict = true
+warn_unused_ignores = true
+files = ["src", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers --strict-config --import-mode=importlib --cov=ctpa_triage --cov-report=term-missing"
+markers = ["integration: tests that need network access or external data"]
+
+[tool.coverage.run]
+branch = true
+source = ["ctpa_triage"]
+
+[tool.commitizen]
+name = "cz_conventional_commits"
+version_provider = "pep621"
+tag_format = "v$version"
+update_changelog_on_bump = true
+major_version_zero = true
