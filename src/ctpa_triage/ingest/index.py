@@ -1,0 +1,96 @@
+"""Byte spans of train/ studies computed from the persisted zip central-directory index."""
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from ctpa_triage.ingest.errors import NonContiguousStudyError, UnsupportedCompressionError
+
+INDEX_COLUMNS = ["filename", "header_offset", "compress_type", "compress_size", "file_size"]
+SUPPORTED_COMPRESSION = (0, 8)
+TRAIN_PREFIX = "train/"
+LOCAL_HEADER_BYTES = 30
+MAX_EXTRA_FIELD_BYTES = 65535
+DATA_DESCRIPTOR_BYTES = 24
+
+SPAN_COLUMNS = [
+    "study_key",
+    "start_offset",
+    "end_offset",
+    "entry_count",
+    "compressed_bytes",
+    "end_is_upper_bound",
+]
+
+
+def load_zip_index(path: Path) -> pd.DataFrame:
+    """Load the zip index Parquet file with the five columns used for span computation."""
+    return pd.read_parquet(path, columns=INDEX_COLUMNS)
+
+
+def compute_study_spans(index: pd.DataFrame) -> pd.DataFrame:
+    """Compute one byte span per train/ study.
+
+    Directory entries are dropped first. A study spans from the header offset of its first entry
+    to the header offset of the next entry in global offset order across all prefixes (exclusive).
+    For the study that holds the globally last entry no next offset exists, so the end is an upper
+    bound (local header, maximal extra field, data and data descriptor) and ``end_is_upper_bound``
+    is true.
+
+    Raises:
+        UnsupportedCompressionError: an entry is neither stored (0) nor deflate (8).
+        NonContiguousStudyError: a study's entries are not contiguous in global offset order.
+    """
+    entries = index.loc[~index["filename"].str.endswith("/")]
+    unsupported = ~entries["compress_type"].isin(SUPPORTED_COMPRESSION)
+    if unsupported.any():
+        raise UnsupportedCompressionError(
+            f"{int(unsupported.sum())} entries use a compression method that is neither stored "
+            "nor deflate"
+        )
+    entries = entries.sort_values("header_offset", kind="stable").reset_index(drop=True)
+
+    offsets = entries["header_offset"].to_numpy(dtype=np.int64)
+    name_bytes = np.fromiter(
+        (len(name.encode("utf-8")) for name in entries["filename"]),
+        dtype=np.int64,
+        count=len(entries),
+    )
+    upper_bound = (
+        offsets
+        + LOCAL_HEADER_BYTES
+        + name_bytes
+        + MAX_EXTRA_FIELD_BYTES
+        + entries["compress_size"].to_numpy(dtype=np.int64)
+        + DATA_DESCRIPTOR_BYTES
+    )
+    position = np.arange(len(entries), dtype=np.int64)
+    entries = entries.assign(
+        position=position,
+        end_offset=np.append(offsets[1:], upper_bound[-1:]),
+        end_is_upper_bound=position == len(entries) - 1,
+    )
+
+    train = entries.loc[entries["filename"].str.startswith(TRAIN_PREFIX)]
+    spans = (
+        train.assign(study_key=train["filename"].str.split("/").str[1])
+        .groupby("study_key", sort=True)
+        .agg(
+            start_offset=("header_offset", "min"),
+            end_offset=("end_offset", "max"),
+            entry_count=("position", "size"),
+            compressed_bytes=("compress_size", "sum"),
+            end_is_upper_bound=("end_is_upper_bound", "any"),
+            first_position=("position", "min"),
+            last_position=("position", "max"),
+        )
+    )
+    scattered = spans["last_position"] - spans["first_position"] + 1 != spans["entry_count"]
+    if scattered.any():
+        raise NonContiguousStudyError(
+            f"{int(scattered.sum())} studies have entries that are not contiguous in the archive"
+        )
+    return (
+        spans.reset_index().sort_values("start_offset").reset_index(drop=True).loc[:, SPAN_COLUMNS]
+    )
