@@ -8,6 +8,11 @@ license-files = ["LICENSE"]
 authors = [{ name = "Aleksandar Tanev" }]
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "numpy>=2.5.4",
+    "pandas>=3.1.1",
+    "pyarrow>=26.0.1",
+    "pydantic>=2.14.3",
+    "pydantic-settings>=2.16.3",
     "typer>=0.28.0",
 ]
 
@@ -22,6 +27,7 @@ build-backend = "uv_build"
 dev = [
     "commitizen>=4.19.3",
     "mypy>=2.4.1",
+    "pandas-stubs>=3.1.0.261029",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
@@ -37,6 +43,7 @@ select = ["E", "W", "F", "I", "B", "UP", "N", "SIM", "RUF", "PTH", "C4", "PT"]
 [tool.mypy]
 strict = true
 warn_unused_ignores = true
+plugins = ["pydantic.mypy"]
 files = ["src", "tests"]
 
 [tool.pytest.ini_options]
