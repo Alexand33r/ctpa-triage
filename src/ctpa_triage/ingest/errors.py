@@ -1,7 +1,8 @@
-"""Typed errors for ingestion planning and span fetching.
+"""Typed errors for ingestion planning, span fetching and volume building.
 
-Messages carry counts, byte counts, status codes and entry positions within a study only, never
-study keys, file names, the archive URL or other identifiers.
+Messages carry counts, byte counts, status codes, entry positions within a study, DICOM tag
+keywords and transfer syntax UIDs only, never study keys, file names, the archive URL, study,
+series or instance UIDs or other identifiers.
 """
 
 
@@ -61,3 +62,28 @@ class CrcMismatchError(IngestError):
 
 class InflatedSizeError(IngestError):
     """An entry does not inflate to a complete stream of the size recorded in the index."""
+
+
+class DicomParseError(IngestError):
+    """An entry is not parseable as DICOM, or a required tag is missing or invalid."""
+
+
+class UnsupportedPixelEncodingError(IngestError):
+    """A slice's pixel encoding cannot be decoded into the expected stored values.
+
+    Raised for an unsupported transfer syntax, photometric interpretation, samples per pixel, bits
+    or pixel representation, when no decoder works or decoding fails, and when the decoded array
+    has the wrong shape or dtype.
+    """
+
+
+class InconsistentSliceGeometryError(IngestError):
+    """The slices of a study do not form one volume.
+
+    Raised when slices disagree on shape, orientation, pixel spacing, bits, pixel representation
+    or transfer syntax, when two slices share a position, and when there are fewer than 2 slices.
+    """
+
+
+class HuRangeError(IngestError):
+    """Rescaled Hounsfield units fall outside the int16 range."""

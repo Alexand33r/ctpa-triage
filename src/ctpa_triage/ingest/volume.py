@@ -1,0 +1,337 @@
+"""Turn the DICOM entries of one study into a sorted int16 Hounsfield volume with its geometry.
+
+A DICOM stream carries no checksum of its own, so corruption inside the stream that still decodes
+is caught only by the zip CRC32 that ``fetch.py`` verifies for every entry.
+
+Error messages refer to entries by their position within the study and to tags by keyword. They
+never contain entry file names, UIDs other than the transfer syntax or other DICOM identifiers.
+"""
+
+import io
+import math
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+import pydicom
+from numpy.typing import NDArray
+from pydicom.dataset import Dataset
+from pydicom.multival import MultiValue
+from pydicom.uid import ExplicitVRLittleEndian, ImplicitVRLittleEndian, JPEGLosslessSV1
+
+from ctpa_triage.ingest.errors import (
+    DicomParseError,
+    HuRangeError,
+    InconsistentSliceGeometryError,
+    UnsupportedPixelEncodingError,
+)
+from ctpa_triage.ingest.fetch import FetchedEntry
+
+ACCEPTED_TRANSFER_SYNTAXES = frozenset(
+    {str(ImplicitVRLittleEndian), str(ExplicitVRLittleEndian), str(JPEGLosslessSV1)}
+)
+ORIENTATION_ATOL = 1e-3
+PIXEL_SPACING_ATOL_MM = 1e-4
+DUPLICATE_POSITION_MM = 1e-3
+MIN_SLICES = 2
+
+_INT16 = np.iinfo(np.int16)
+
+
+@dataclass(frozen=True)
+class StudyGeometry:
+    """Source geometry and encoding of one study. All floats are plain Python floats."""
+
+    slice_count: int
+    rows: int
+    columns: int
+    row_spacing_mm: float
+    column_spacing_mm: float
+    slice_thickness_mm: float | None
+    z_spacing_median_mm: float
+    z_spacing_min_mm: float
+    z_spacing_max_mm: float
+    kvp: float | None
+    convolution_kernel: str | None
+    bits_stored: int
+    pixel_representation: int
+    transfer_syntax_uid: str
+
+
+@dataclass(frozen=True)
+class HuVolume:
+    """A read-only, C-contiguous int16 HU volume of shape (slices, rows, columns), sorted
+    ascending along the slice normal, with the geometry of its study."""
+
+    voxels: NDArray[np.int16] = field(repr=False)
+    geometry: StudyGeometry
+
+
+@dataclass
+class _Slice:
+    """The parsed dataset of one entry and the tag values read from it."""
+
+    position: int
+    dataset: Dataset | None
+    transfer_syntax: str
+    rows: int
+    columns: int
+    bits_stored: int
+    pixel_representation: int
+    spacing: tuple[float, ...]
+    orientation: tuple[float, ...]
+    image_position: tuple[float, ...]
+    slope: float
+    intercept: float
+    thickness: float | None
+    kvp: float | None
+    kernel: str | None
+    projection: float = 0.0
+
+
+def build_volume(entries: Iterable[FetchedEntry]) -> HuVolume:
+    """Parse, check, sort and decode the slices of one study into an int16 HU volume.
+
+    Each entry is parsed as it arrives and only its dataset is kept. Slices are sorted by the
+    projection of ImagePositionPatient onto the slice normal, and each slice is converted with
+    its own RescaleSlope and RescaleIntercept. Values are not clipped.
+
+    Raises:
+        DicomParseError: an entry is not DICOM, or a required tag is missing or invalid.
+        UnsupportedPixelEncodingError: the pixel encoding is not supported or does not decode.
+        InconsistentSliceGeometryError: the slices do not form one volume.
+        HuRangeError: a converted value lies outside the int16 range.
+    """
+    slices = [_read_slice(entry) for entry in entries]
+    _check_consistent(slices)
+    ordered = _sorted_by_normal(slices)
+    voxels = _decode(ordered)
+    return HuVolume(voxels=voxels, geometry=_geometry(ordered))
+
+
+def _read_slice(entry: FetchedEntry) -> _Slice:
+    """Parse one entry, read its required tags and check its pixel encoding."""
+    position = entry.position
+    try:
+        dataset = pydicom.dcmread(io.BytesIO(entry.data))
+    # pydicom raises many exception types for malformed input, and their messages may quote
+    # values from the stream, so every failure is mapped to one message without the cause.
+    except Exception:
+        raise DicomParseError(f"entry {position}: not parseable as DICOM") from None
+
+    transfer_syntax = str(_required(dataset.file_meta, "TransferSyntaxUID", position))
+    record = _Slice(
+        position=position,
+        dataset=dataset,
+        transfer_syntax=transfer_syntax,
+        rows=_integer(dataset, "Rows", position),
+        columns=_integer(dataset, "Columns", position),
+        bits_stored=_integer(dataset, "BitsStored", position),
+        pixel_representation=_integer(dataset, "PixelRepresentation", position),
+        spacing=_numbers(dataset, "PixelSpacing", position, 2),
+        orientation=_numbers(dataset, "ImageOrientationPatient", position, 6),
+        image_position=_numbers(dataset, "ImagePositionPatient", position, 3),
+        slope=_numbers(dataset, "RescaleSlope", position, 1)[0],
+        intercept=_numbers(dataset, "RescaleIntercept", position, 1)[0],
+        thickness=_optional_number(dataset, "SliceThickness", position),
+        kvp=_optional_number(dataset, "KVP", position),
+        kernel=_optional_kernel(dataset, position),
+    )
+    samples = _integer(dataset, "SamplesPerPixel", position)
+    photometric = str(_required(dataset, "PhotometricInterpretation", position)).strip()
+    bits_allocated = _integer(dataset, "BitsAllocated", position)
+    _required(dataset, "PixelData", position)
+    _check_encoding(record, samples, photometric, bits_allocated)
+    return record
+
+
+def _required(dataset: Dataset, keyword: str, position: int) -> Any:
+    """Return the value of a required tag, rejecting a missing, empty or unreadable one."""
+    value = _value(dataset, keyword, position)
+    if value is None:
+        raise _invalid(keyword, position)
+    return value
+
+
+def _value(dataset: Dataset, keyword: str, position: int) -> Any:
+    """Return the value of a tag, or None when it is missing or empty."""
+    try:
+        value = dataset.get(keyword)
+    # Values are converted lazily on access, and a malformed element can raise many exception
+    # types (for example BytesLengthException for a US element of odd length).
+    except Exception:
+        raise _invalid(keyword, position) from None
+    if isinstance(value, str | bytes | MultiValue) and len(value) == 0:
+        return None
+    return value
+
+
+def _invalid(keyword: str, position: int) -> DicomParseError:
+    return DicomParseError(f"entry {position}: tag {keyword} is missing or invalid")
+
+
+def _integer(dataset: Dataset, keyword: str, position: int) -> int:
+    """Return a single integer tag value."""
+    value = _required(dataset, keyword, position)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise _invalid(keyword, position)
+    return value
+
+
+def _numbers(dataset: Dataset, keyword: str, position: int, count: int) -> tuple[float, ...]:
+    """Return exactly ``count`` finite numbers from a tag."""
+    return _parse_numbers(_required(dataset, keyword, position), keyword, position, count)
+
+
+def _parse_numbers(value: Any, keyword: str, position: int, count: int) -> tuple[float, ...]:
+    items = list(value) if isinstance(value, MultiValue | list | tuple) else [value]
+    try:
+        numbers = tuple(float(item) for item in items)
+    except (TypeError, ValueError, OverflowError):
+        raise _invalid(keyword, position) from None
+    if len(numbers) != count or not all(math.isfinite(number) for number in numbers):
+        raise _invalid(keyword, position)
+    return numbers
+
+
+def _optional_number(dataset: Dataset, keyword: str, position: int) -> float | None:
+    """Return a single number from an optional tag, or None when it is absent or empty."""
+    value = _value(dataset, keyword, position)
+    return None if value is None else _parse_numbers(value, keyword, position, 1)[0]
+
+
+def _optional_kernel(dataset: Dataset, position: int) -> str | None:
+    """Return ConvolutionKernel with multiple values joined by "/", or None when absent."""
+    value = _value(dataset, "ConvolutionKernel", position)
+    if value is None:
+        return None
+    parts = list(value) if isinstance(value, MultiValue) else [value]
+    return "/".join(str(part) for part in parts)
+
+
+def _check_encoding(record: _Slice, samples: int, photometric: str, bits_allocated: int) -> None:
+    """Reject pixel encodings that this module does not decode, before any decoding."""
+    position = record.position
+    if record.transfer_syntax not in ACCEPTED_TRANSFER_SYNTAXES:
+        raise UnsupportedPixelEncodingError(
+            f"entry {position}: transfer syntax {record.transfer_syntax} is not supported"
+        )
+    if samples != 1:
+        raise UnsupportedPixelEncodingError(f"entry {position}: SamplesPerPixel must be 1")
+    if photometric != "MONOCHROME2":
+        raise UnsupportedPixelEncodingError(
+            f"entry {position}: PhotometricInterpretation must be MONOCHROME2"
+        )
+    if bits_allocated != 16:
+        raise UnsupportedPixelEncodingError(f"entry {position}: BitsAllocated must be 16")
+    if record.pixel_representation == 1:
+        if record.bits_stored != 16:
+            raise UnsupportedPixelEncodingError(
+                f"entry {position}: signed pixel data requires BitsStored 16"
+            )
+    elif record.pixel_representation == 0:
+        if not 1 <= record.bits_stored <= 16:
+            raise UnsupportedPixelEncodingError(
+                f"entry {position}: unsigned pixel data requires BitsStored 1 to 16"
+            )
+    else:
+        raise UnsupportedPixelEncodingError(f"entry {position}: PixelRepresentation must be 0 or 1")
+
+
+def _check_consistent(slices: list[_Slice]) -> None:
+    """Require at least two slices that agree on shape, orientation, spacing and encoding."""
+    if len(slices) < MIN_SLICES:
+        raise InconsistentSliceGeometryError(
+            f"a study needs at least {MIN_SLICES} slices, got {len(slices)}"
+        )
+    first = slices[0]
+    for record in slices[1:]:
+        position = record.position
+        if (record.rows, record.columns) != (first.rows, first.columns):
+            raise InconsistentSliceGeometryError(f"entry {position}: Rows or Columns differ")
+        if not np.allclose(record.orientation, first.orientation, rtol=0, atol=ORIENTATION_ATOL):
+            raise InconsistentSliceGeometryError(
+                f"entry {position}: ImageOrientationPatient differs"
+            )
+        if not np.allclose(record.spacing, first.spacing, rtol=0, atol=PIXEL_SPACING_ATOL_MM):
+            raise InconsistentSliceGeometryError(f"entry {position}: PixelSpacing differs")
+        if record.bits_stored != first.bits_stored:
+            raise InconsistentSliceGeometryError(f"entry {position}: BitsStored differs")
+        if record.pixel_representation != first.pixel_representation:
+            raise InconsistentSliceGeometryError(f"entry {position}: PixelRepresentation differs")
+        if record.transfer_syntax != first.transfer_syntax:
+            raise InconsistentSliceGeometryError(f"entry {position}: transfer syntax differs")
+
+
+def _sorted_by_normal(slices: list[_Slice]) -> list[_Slice]:
+    """Sort slices ascending along the slice normal and reject duplicate positions."""
+    orientation = np.asarray(slices[0].orientation)
+    normal = np.cross(orientation[:3], orientation[3:])
+    for record in slices:
+        record.projection = float(np.dot(record.image_position, normal))
+    ordered = sorted(slices, key=lambda record: record.projection)
+    gaps = np.diff([record.projection for record in ordered])
+    if np.any(gaps < DUPLICATE_POSITION_MM):
+        raise InconsistentSliceGeometryError(
+            f"{int(np.sum(gaps < DUPLICATE_POSITION_MM))} slices duplicate another slice position"
+        )
+    return ordered
+
+
+def _decode(ordered: list[_Slice]) -> NDArray[np.int16]:
+    """Decode each slice in order into HU and release its dataset once it is decoded."""
+    first = ordered[0]
+    shape = (first.rows, first.columns)
+    expected_dtype = np.dtype(np.int16 if first.pixel_representation == 1 else np.uint16)
+    voxels = np.empty((len(ordered), *shape), dtype=np.int16)
+    for index, record in enumerate(ordered):
+        dataset = record.dataset
+        record.dataset = None
+        assert dataset is not None
+        try:
+            stored = dataset.pixel_array
+        # pydicom raises RuntimeError when no available plugin can decode the stream and
+        # ValueError when native pixel data does not have the expected length.
+        except (RuntimeError, ValueError):
+            raise UnsupportedPixelEncodingError(
+                f"entry {record.position}: pixel data could not be decoded"
+            ) from None
+        del dataset
+        if stored.shape != shape or stored.dtype != expected_dtype:
+            raise UnsupportedPixelEncodingError(
+                f"entry {record.position}: decoded pixel data has the wrong shape or dtype"
+            )
+        hu = np.rint(stored.astype(np.float64) * record.slope + record.intercept)
+        lowest, highest = float(hu.min()), float(hu.max())
+        if lowest < _INT16.min or highest > _INT16.max:
+            raise HuRangeError(
+                f"slice {index} (entry {record.position}): HU values from {lowest:.0f} to "
+                f"{highest:.0f} lie outside the int16 range"
+            )
+        voxels[index] = hu.astype(np.int16)
+    voxels.flags.writeable = False
+    return voxels
+
+
+def _geometry(ordered: list[_Slice]) -> StudyGeometry:
+    """Summarise the source geometry of the sorted slices."""
+    first = ordered[0]
+    gaps = np.diff([record.projection for record in ordered])
+    thicknesses = [record.thickness for record in ordered if record.thickness is not None]
+    return StudyGeometry(
+        slice_count=len(ordered),
+        rows=first.rows,
+        columns=first.columns,
+        row_spacing_mm=float(first.spacing[0]),
+        column_spacing_mm=float(first.spacing[1]),
+        slice_thickness_mm=float(np.median(thicknesses)) if thicknesses else None,
+        z_spacing_median_mm=float(np.median(gaps)),
+        z_spacing_min_mm=float(gaps.min()),
+        z_spacing_max_mm=float(gaps.max()),
+        kvp=first.kvp,
+        convolution_kernel=first.kernel,
+        bits_stored=first.bits_stored,
+        pixel_representation=first.pixel_representation,
+        transfer_syntax_uid=first.transfer_syntax,
+    )

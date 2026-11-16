@@ -1,18 +1,31 @@
-"""Shared fixtures: synthetic zip archives and a local HTTP range server with fault injection."""
+"""Shared fixtures: synthetic zip archives, a local HTTP range server with fault injection and
+synthetic DICOM CT slices."""
 
+import io
 import random
 import re
 import threading
 import zipfile
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Literal, Protocol
 
+import numpy as np
 import pandas as pd
 import pytest
+from numpy.typing import NDArray
+from pydicom.dataset import Dataset, FileMetaDataset
+from pydicom.encaps import encapsulate
+from pydicom.uid import (
+    CTImageStorage,
+    ExplicitVRLittleEndian,
+    ImplicitVRLittleEndian,
+    JPEGBaseline8Bit,
+    generate_uid,
+)
 
 from ctpa_triage.ingest.index import INDEX_COLUMNS
 
@@ -245,3 +258,165 @@ def range_server() -> Iterator[Callable[[Path], RangeServer]]:
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+SYNTHETIC_PATIENT_NAME = "Synthetic^Patient^Leakcheck"
+SYNTHETIC_PATIENT_ID = "SYNTH-PID-4711"
+AXIAL = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+
+TransferSyntaxName = Literal["implicit", "explicit", "jpeg_lossless", "lossy_placeholder"]
+
+
+class SliceFactory(Protocol):
+    """Build one synthetic CT slice and return it as DICOM file bytes."""
+
+    def __call__(
+        self,
+        pixels: NDArray[np.int16] | NDArray[np.uint16],
+        *,
+        bits_stored: int | None = None,
+        slope: float = 1.0,
+        intercept: float = 0.0,
+        position: float = 0.0,
+        image_position: Sequence[float] | None = None,
+        orientation: Sequence[float] = AXIAL,
+        pixel_spacing: Sequence[float] = (0.7, 0.7),
+        slice_thickness: float | None = 1.25,
+        kvp: float | None = 120.0,
+        kernel: str | Sequence[str] | None = "STANDARD",
+        transfer_syntax: TransferSyntaxName = "explicit",
+        omit: Collection[str] = (),
+        overrides: Mapping[str, object] | None = None,
+    ) -> bytes: ...
+
+
+def _ct_dataset(
+    pixels: NDArray[np.int16] | NDArray[np.uint16],
+    bits_stored: int,
+    slope: float,
+    intercept: float,
+    image_position: Sequence[float],
+    orientation: Sequence[float],
+    pixel_spacing: Sequence[float],
+) -> Dataset:
+    """Return a CT image dataset with synthetic identifiers and native pixel data."""
+    dataset = Dataset()
+    dataset.file_meta = FileMetaDataset()
+    dataset.file_meta.MediaStorageSOPClassUID = CTImageStorage
+    dataset.file_meta.MediaStorageSOPInstanceUID = generate_uid()
+    dataset.SOPClassUID = CTImageStorage
+    dataset.SOPInstanceUID = dataset.file_meta.MediaStorageSOPInstanceUID
+    dataset.StudyInstanceUID = generate_uid()
+    dataset.SeriesInstanceUID = generate_uid()
+    dataset.FrameOfReferenceUID = generate_uid()
+    dataset.PatientName = SYNTHETIC_PATIENT_NAME
+    dataset.PatientID = SYNTHETIC_PATIENT_ID
+    dataset.Modality = "CT"
+    dataset.Rows, dataset.Columns = pixels.shape
+    dataset.SamplesPerPixel = 1
+    dataset.PhotometricInterpretation = "MONOCHROME2"
+    dataset.BitsAllocated = 16
+    dataset.BitsStored = bits_stored
+    dataset.HighBit = bits_stored - 1
+    dataset.PixelRepresentation = int(pixels.dtype == np.int16)
+    dataset.PixelSpacing = list(pixel_spacing)
+    dataset.ImagePositionPatient = list(image_position)
+    dataset.ImageOrientationPatient = list(orientation)
+    dataset.RescaleSlope = slope
+    dataset.RescaleIntercept = intercept
+    dataset.PixelData = pixels.astype(pixels.dtype.newbyteorder("<")).tobytes()
+    dataset["PixelData"].VR = "OW"
+    return dataset
+
+
+def _saved(dataset: Dataset) -> bytes:
+    buffer = io.BytesIO()
+    dataset.save_as(buffer, enforce_file_format=True)
+    return buffer.getvalue()
+
+
+def _jpeg_lossless(explicit: bytes, workdir: Path) -> bytes:
+    """Re-encode an explicit VR little endian file as JPEG Lossless SV1 with GDCM."""
+    import gdcm
+
+    source = workdir / f"slice-{generate_uid()}-explicit.dcm"
+    target = source.with_name(source.name.replace("explicit", "jpeg"))
+    source.write_bytes(explicit)
+    reader = gdcm.ImageReader()
+    reader.SetFileName(str(source))
+    if not reader.Read():
+        raise RuntimeError("GDCM could not read the synthetic slice")
+    change = gdcm.ImageChangeTransferSyntax()
+    change.SetTransferSyntax(gdcm.TransferSyntax(gdcm.TransferSyntax.JPEGLosslessProcess14_1))
+    change.SetInput(reader.GetImage())
+    if not change.Change():
+        raise RuntimeError("GDCM could not re-encode the synthetic slice")
+    writer = gdcm.ImageWriter()
+    writer.SetFileName(str(target))
+    writer.SetFile(reader.GetFile())
+    writer.SetImage(change.GetOutput())
+    if not writer.Write():
+        raise RuntimeError("GDCM could not write the synthetic slice")
+    return target.read_bytes()
+
+
+@pytest.fixture
+def dicom_slice(tmp_path: Path) -> SliceFactory:
+    """Build synthetic CT slices as DICOM bytes; see ``SliceFactory`` for the parameters.
+
+    The pixel dtype sets the representation: int16 is signed, uint16 unsigned. ``bits_stored``
+    defaults to 16. ``position`` sets z of an axial position unless ``image_position`` is given.
+    ``omit`` deletes tags and ``overrides`` sets tag values just before saving. The slice carries
+    a synthetic PatientName, PatientID and generated UIDs.
+    """
+
+    def build(
+        pixels: NDArray[np.int16] | NDArray[np.uint16],
+        *,
+        bits_stored: int | None = None,
+        slope: float = 1.0,
+        intercept: float = 0.0,
+        position: float = 0.0,
+        image_position: Sequence[float] | None = None,
+        orientation: Sequence[float] = AXIAL,
+        pixel_spacing: Sequence[float] = (0.7, 0.7),
+        slice_thickness: float | None = 1.25,
+        kvp: float | None = 120.0,
+        kernel: str | Sequence[str] | None = "STANDARD",
+        transfer_syntax: TransferSyntaxName = "explicit",
+        omit: Collection[str] = (),
+        overrides: Mapping[str, object] | None = None,
+    ) -> bytes:
+        dataset = _ct_dataset(
+            pixels,
+            16 if bits_stored is None else bits_stored,
+            slope,
+            intercept,
+            (-150.0, -160.0, position) if image_position is None else image_position,
+            orientation,
+            pixel_spacing,
+        )
+        if slice_thickness is not None:
+            dataset.SliceThickness = slice_thickness
+        if kvp is not None:
+            dataset.KVP = kvp
+        if kernel is not None:
+            dataset.ConvolutionKernel = kernel if isinstance(kernel, str) else list(kernel)
+        syntax = {
+            "implicit": ImplicitVRLittleEndian,
+            "explicit": ExplicitVRLittleEndian,
+            "jpeg_lossless": ExplicitVRLittleEndian,
+            "lossy_placeholder": JPEGBaseline8Bit,
+        }[transfer_syntax]
+        dataset.file_meta.TransferSyntaxUID = syntax
+        if transfer_syntax == "lossy_placeholder":
+            dataset.PixelData = encapsulate([b"\xff\xd8\xff\xd9"])
+            dataset["PixelData"].is_undefined_length = True
+        for keyword, value in (overrides or {}).items():
+            setattr(dataset, keyword, value)
+        for keyword in omit:
+            delattr(dataset, keyword)
+        data = _saved(dataset)
+        return _jpeg_lossless(data, tmp_path) if transfer_syntax == "jpeg_lossless" else data
+
+    return build
