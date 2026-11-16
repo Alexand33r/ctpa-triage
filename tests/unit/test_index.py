@@ -14,6 +14,7 @@ from ctpa_triage.ingest.index import (
     INDEX_COLUMNS,
     SPAN_COLUMNS,
     compute_study_spans,
+    entries_by_study,
     load_zip_index,
 )
 
@@ -148,3 +149,62 @@ def test_load_zip_index_reads_only_the_index_columns(tmp_path: Path) -> None:
 
     assert list(loaded.columns) == INDEX_COLUMNS
     assert len(loaded) == len(BASE)
+
+
+def test_entries_by_study_groups_sorted_by_offset_and_drops_other_entries() -> None:
+    rows: list[Row] = [
+        ("train/a/s/2.dcm", 400, 8, 60, 100),
+        ("test/a/s/1.dcm", 50, 8, 10, 20),
+        ("train/a/", 210, 0, 0, 0),
+        ("train/b/s/1.dcm", 600, 8, 70, 120),
+        ("train/a/s/1.dcm", 300, 0, 50, 50),
+        ("train.csv", 700, 8, 5, 9),
+    ]
+
+    groups = entries_by_study(make_index(rows))
+
+    assert list(groups) == ["a", "b"]
+    assert all(isinstance(key, str) for key in groups)
+    assert groups["a"]["filename"].tolist() == ["train/a/s/1.dcm", "train/a/s/2.dcm"]
+    assert groups["a"]["header_offset"].tolist() == [300, 400]
+    assert groups["b"]["filename"].tolist() == ["train/b/s/1.dcm"]
+
+
+def test_entries_by_study_returns_index_columns_and_a_reset_index() -> None:
+    groups = entries_by_study(make_index(BASE))
+
+    for entries in groups.values():
+        assert list(entries.columns) == INDEX_COLUMNS
+        assert entries.index.tolist() == list(range(len(entries)))
+
+
+def test_entries_by_study_keeps_input_order_for_equal_offsets() -> None:
+    rows: list[Row] = [
+        ("train/a/s/z.dcm", 300, 8, 5, 9),
+        ("train/a/s/a.dcm", 300, 8, 5, 9),
+    ]
+
+    groups = entries_by_study(make_index(rows))
+
+    assert groups["a"]["filename"].tolist() == ["train/a/s/z.dcm", "train/a/s/a.dcm"]
+
+
+def test_entries_by_study_matches_the_span_entry_counts() -> None:
+    index = make_index(BASE)
+    spans = compute_study_spans(index)
+
+    groups = entries_by_study(index)
+
+    assert list(groups) == spans["study_key"].tolist()
+    assert [len(groups[key]) for key in groups] == spans["entry_count"].tolist()
+
+
+def test_a_study_absent_from_the_index_is_absent_from_the_result() -> None:
+    groups = entries_by_study(make_index(BASE))
+
+    assert "missing" not in groups
+    assert "t1" not in groups
+
+
+def test_entries_by_study_of_an_index_without_train_entries_is_empty() -> None:
+    assert entries_by_study(make_index([("test/t1/s/x.dcm", 100, 8, 10, 20)])) == {}

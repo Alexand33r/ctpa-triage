@@ -94,3 +94,21 @@ def compute_study_spans(index: pd.DataFrame) -> pd.DataFrame:
     return (
         spans.reset_index().sort_values("start_offset").reset_index(drop=True).loc[:, SPAN_COLUMNS]
     )
+
+
+def entries_by_study(index: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    """Group the non-directory train/ entries of the whole index by study in one pass.
+
+    Directory entries and entries outside the train/ prefix are dropped with the same rules as
+    ``compute_study_spans``. Each value holds ``INDEX_COLUMNS`` sorted by header offset (stable)
+    with a reset index, so the position of a row is the entry's position within the study. Keys are
+    in sorted order. A study absent from the index is absent from the result.
+    """
+    names = index["filename"]
+    entries = index.loc[~names.str.endswith("/") & names.str.startswith(TRAIN_PREFIX)]
+    entries = entries.sort_values("header_offset", kind="stable")
+    study_keys = entries["filename"].str.split("/").str[1]
+    return {
+        str(key): group.loc[:, INDEX_COLUMNS].reset_index(drop=True)
+        for key, group in entries.groupby(study_keys, sort=True)
+    }
