@@ -1,5 +1,5 @@
-"""Shared fixtures: synthetic zip archives, a local HTTP range server with fault injection and
-synthetic DICOM CT slices."""
+"""Shared fixtures: synthetic zip archives, a local HTTP range server with fault injection,
+synthetic DICOM CT slices and synthetic chest CT phantoms."""
 
 import io
 import random
@@ -8,7 +8,7 @@ import threading
 import zipfile
 from collections import deque
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import BinaryIO, Literal, Protocol
@@ -420,3 +420,204 @@ def dicom_slice(tmp_path: Path) -> SliceFactory:
         return _jpeg_lossless(data, tmp_path) if transfer_syntax == "jpeg_lossless" else data
 
     return build
+
+
+LungSide = Literal["right", "left"]
+
+BODY_HU = 40
+LUNG_HU = -800
+AIR_HU = -1000
+TABLE_HU = 100
+OUTSIDE_FOV_HU = -3024
+BODY_SEMI_AXES_MM = (115.0, 165.0)
+LUNG_SEMI_AXES_MM = (80.0, 55.0)
+LUNG_CENTER_Y_MM = -10.0
+LUNG_CENTER_X_MM = {"right": -75.0, "left": 75.0}
+TRACHEA = (-40.0, 0.0, 9.0)
+BRONCHUS_HALF_HEIGHT_MM = 6.0
+BRONCHUS_THICKNESS_MM = 10.0
+BOWEL = (20.0, 40.0, 25.0)
+BOWEL_GAP_MM = 40.0
+TABLE_GAP_MM = 15.0
+TABLE_THICKNESS_MM = 15.0
+TABLE_HALF_WIDTH_MM = 200.0
+
+
+@dataclass(frozen=True)
+class Phantom:
+    """A synthetic chest CT volume and its ground truth.
+
+    Pixel positions are ``(row, column)`` indices of the full-resolution frame. The lung z-range
+    is clamped to the volume, stop exclusive. The lung box is inclusive and taken from the drawn
+    lung pixels over all slices.
+    """
+
+    voxels: NDArray[np.int16] = field(repr=False)
+    row_spacing_mm: float
+    column_spacing_mm: float
+    z_spacing_mm: float
+    lung_z_start: int | None
+    lung_z_stop: int | None
+    lung_y_min: int | None
+    lung_y_max: int | None
+    lung_x_min: int | None
+    lung_x_max: int | None
+    lung_volume_ml: float
+    lung_centers_px: tuple[tuple[int, int], ...]
+    trachea_center_px: tuple[int, int] | None
+    bowel_center_px: tuple[int, int, int] | None
+    table_center_px: tuple[int, int] | None
+
+
+class PhantomFactory(Protocol):
+    """Build a synthetic chest CT phantom."""
+
+    def __call__(
+        self,
+        *,
+        shape: tuple[int, int, int] = (40, 128, 128),
+        row_spacing_mm: float = 2.8,
+        column_spacing_mm: float = 2.8,
+        z_spacing_mm: float = 5.0,
+        lung_z: tuple[int, int] = (10, 34),
+        lungs: Collection[LungSide] = ("right", "left"),
+        trachea: bool = True,
+        bowel: bool = True,
+        table: bool = True,
+        fov_circle: bool = True,
+        center_offset_mm: tuple[float, float] = (0.0, 0.0),
+        noise_hu: float = 20.0,
+        seed: int = 0,
+    ) -> Phantom: ...
+
+
+def _to_px(value_mm: float, spacing_mm: float, size: int) -> int:
+    return round(value_mm / spacing_mm + (size - 1) / 2)
+
+
+def build_phantom(
+    *,
+    shape: tuple[int, int, int] = (40, 128, 128),
+    row_spacing_mm: float = 2.8,
+    column_spacing_mm: float = 2.8,
+    z_spacing_mm: float = 5.0,
+    lung_z: tuple[int, int] = (10, 34),
+    lungs: Collection[LungSide] = ("right", "left"),
+    trachea: bool = True,
+    bowel: bool = True,
+    table: bool = True,
+    fov_circle: bool = True,
+    center_offset_mm: tuple[float, float] = (0.0, 0.0),
+    noise_hu: float = 20.0,
+    seed: int = 0,
+) -> Phantom:
+    """Build the phantom slice by slice; see ``ct_phantom`` for its contents."""
+    slices, rows, columns = shape
+    z0, z1 = lung_z
+    rng = np.random.default_rng(seed)
+    dy, dx = center_offset_mm
+    y_grid, x_grid = np.ogrid[:rows, :columns]
+    fov_y = (y_grid - (rows - 1) / 2) * row_spacing_mm
+    fov_x = (x_grid - (columns - 1) / 2) * column_spacing_mm
+    y_mm, x_mm = fov_y - dy, fov_x - dx
+    fov_radius = min(rows * row_spacing_mm, columns * column_spacing_mm) / 2
+    outside_fov = fov_y**2 + fov_x**2 > fov_radius**2
+
+    body = (y_mm / BODY_SEMI_AXES_MM[0]) ** 2 + (x_mm / BODY_SEMI_AXES_MM[1]) ** 2 <= 1
+    table_mask = (
+        (y_mm >= BODY_SEMI_AXES_MM[0] + TABLE_GAP_MM)
+        & (y_mm <= BODY_SEMI_AXES_MM[0] + TABLE_GAP_MM + TABLE_THICKNESS_MM)
+        & (np.abs(x_mm) <= TABLE_HALF_WIDTH_MM)
+    )
+    trachea_y, trachea_x, trachea_r = TRACHEA
+    trachea_disc = (y_mm - trachea_y) ** 2 + (x_mm - trachea_x) ** 2 <= trachea_r**2
+    bronchus_bar = (np.abs(y_mm - trachea_y) <= BRONCHUS_HALF_HEIGHT_MM) & (
+        np.abs(x_mm) <= LUNG_CENTER_X_MM["left"]
+    )
+    trachea_start = z0 + int(0.6 * (z1 - z0))
+    bronchus_stop = trachea_start + max(1, round(BRONCHUS_THICKNESS_MM / z_spacing_mm))
+    bowel_y, bowel_x, bowel_r = BOWEL
+    bowel_z_mm = (z0 * z_spacing_mm) - BOWEL_GAP_MM
+
+    voxels = np.empty(shape, dtype=np.int16)
+    lung_rows = np.zeros(rows, dtype=np.bool_)
+    lung_columns = np.zeros(columns, dtype=np.bool_)
+    lung_slices: list[int] = []
+    lung_pixels = 0
+    for z in range(slices):
+        image = np.full((rows, columns), float(AIR_HU))
+        image[body] = BODY_HU
+        if table:
+            image[table_mask] = TABLE_HU
+        if bowel:
+            dz = z * z_spacing_mm - bowel_z_mm
+            ball = (y_mm - bowel_y) ** 2 + (x_mm - bowel_x) ** 2 + dz**2 <= bowel_r**2
+            image[ball] = AIR_HU
+        lung = np.zeros((rows, columns), dtype=np.bool_)
+        if z0 <= z < z1:
+            t = (z + 0.5 - (z0 + z1) / 2) / ((z1 - z0) / 2)
+            scale = 0.5 + 0.5 * np.sqrt(1 - t**2)
+            semi_y, semi_x = LUNG_SEMI_AXES_MM[0] * scale, LUNG_SEMI_AXES_MM[1] * scale
+            for side in lungs:
+                lung |= ((y_mm - LUNG_CENTER_Y_MM) / semi_y) ** 2 + (
+                    (x_mm - LUNG_CENTER_X_MM[side]) / semi_x
+                ) ** 2 <= 1
+        if lung.any():
+            lung_rows |= lung.any(axis=1)
+            lung_columns |= lung.any(axis=0)
+            lung_slices.append(z)
+            lung_pixels += int(lung.sum())
+        image[lung] = LUNG_HU
+        if trachea and z >= trachea_start:
+            image[trachea_disc] = AIR_HU
+            if z < bronchus_stop and len(lungs) == 2:
+                image[bronchus_bar] = AIR_HU
+        if noise_hu > 0:
+            image += rng.normal(0.0, noise_hu, size=image.shape)
+        if fov_circle:
+            image[outside_fov] = OUTSIDE_FOV_HU
+        voxels[z] = np.rint(image)
+
+    def center(y: float, x: float) -> tuple[int, int]:
+        return (_to_px(y + dy, row_spacing_mm, rows), _to_px(x + dx, column_spacing_mm, columns))
+
+    hit_rows, hit_columns = np.flatnonzero(lung_rows), np.flatnonzero(lung_columns)
+    found = bool(lung_slices)
+    bowel_slice = round(bowel_z_mm / z_spacing_mm)
+    return Phantom(
+        voxels=voxels,
+        row_spacing_mm=row_spacing_mm,
+        column_spacing_mm=column_spacing_mm,
+        z_spacing_mm=z_spacing_mm,
+        lung_z_start=lung_slices[0] if found else None,
+        lung_z_stop=lung_slices[-1] + 1 if found else None,
+        lung_y_min=int(hit_rows[0]) if found else None,
+        lung_y_max=int(hit_rows[-1]) if found else None,
+        lung_x_min=int(hit_columns[0]) if found else None,
+        lung_x_max=int(hit_columns[-1]) if found else None,
+        lung_volume_ml=lung_pixels * row_spacing_mm * column_spacing_mm * z_spacing_mm / 1000,
+        lung_centers_px=tuple(center(LUNG_CENTER_Y_MM, LUNG_CENTER_X_MM[s]) for s in lungs),
+        trachea_center_px=center(trachea_y, trachea_x) if trachea else None,
+        bowel_center_px=(bowel_slice, *center(bowel_y, bowel_x))
+        if bowel and 0 <= bowel_slice < slices
+        else None,
+        table_center_px=center(BODY_SEMI_AXES_MM[0] + TABLE_GAP_MM + TABLE_THICKNESS_MM / 2, 0.0)
+        if table
+        else None,
+    )
+
+
+@pytest.fixture
+def ct_phantom() -> PhantomFactory:
+    """Build synthetic chest CT phantoms; see ``PhantomFactory`` for the options.
+
+    Geometry is in millimetres around the frame centre, shifted by ``center_offset_mm``
+    ``(y, x)``. Axis 0 runs from feet to head. Contents: an elliptic body of 40 HU; lungs of
+    -800 HU over ``lung_z`` (slice indices, may extend beyond the volume to cut the lungs at the
+    z ends), with cross-sections tapering to half size at their ends; a trachea from the upper
+    lungs to the last slice, joined to both lungs by a bronchus bar; a bowel gas sphere below the
+    lungs; a 100 HU table behind an air gap; -1000 HU air; -3024 HU outside a circular field of
+    view; Gaussian noise from a seeded generator. The default frame of 128 x 128 at 2.8 mm has
+    the field of view of 512 x 512 at 0.7 mm. The right lung lies at negative x, image left.
+    """
+    return build_phantom
