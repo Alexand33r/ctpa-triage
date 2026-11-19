@@ -21,7 +21,7 @@ the repository (zarr 3.4.2, numcodecs 0.17.1, scipy 1.18.1, httpx 0.28.1, Python
   v3 format. Sharding and blosc combine, and the array is exactly two files on disk: `zarr.json`
   and `c/0/0/0`.
 - The shard shape must be a multiple of the inner chunk shape. A shard larger than the array is
-  accepted. `BloscCodec` defaults to no shuffle, so bitshuffle must be passed explicitly.
+  accepted. The store spec always passes the shuffle explicitly.
 - Writing the same data twice gives byte-identical files. The array reads back correctly after
   its directory is renamed.
 - Flipping one byte in the shard file reads back without an error and with wrong voxels. Only the
@@ -189,7 +189,8 @@ What was not verified is listed under "Unverified assumptions to confirm during 
      cross-process fetch semaphore, so peak connections can reach the worker count: 5 with the
      default `fetch_concurrency=4`. This stays inside the 4 to 8 range measured in ADR 0002.
    - Backpressure is the slot count. The parent submits a study only when a slot frees.
-   - Blosc threads are off in workers (`numcodecs.blosc.set_nthreads(1)`, `use_threads = False`).
+   - Each worker calls `configure_blosc()` in its initializer, which disables blosc threads;
+     `write_volume` refuses to write otherwise.
    - The worker drops the span after `build_volume` and the `HuVolume` after `preprocess_volume`.
 
    Memory per in-flight study. All figures are estimates for 250 slices, with C = 65 MB
@@ -362,6 +363,17 @@ None of the following was verified. Each is confirmed in the PR that first depen
 
 The review also listed passing a multiprocessing semaphore through `initargs`. It no longer
 applies, because decision 7 has no semaphore.
+
+## Errata from implementation
+
+1. `BloscCodec` does not default to no shuffle. The zarr documentation says it chooses per dtype,
+   and the store spec always passes the shuffle explicitly.
+2. zarr skips chunks equal to the fill value by default, so `write_volume` sets
+   `write_empty_chunks` to True to keep the two-file layout for any volume.
+3. Blosc output is byte-deterministic only with threads disabled. With threads it differed even
+   between two runs at the same thread count. `configure_blosc()` disables them and
+   `write_volume` refuses to write otherwise.
+4. `blocksize` is a `StoreSpec` field, so every codec parameter is covered by `store_spec_hash`.
 
 ## Consequences
 
