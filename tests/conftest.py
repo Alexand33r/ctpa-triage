@@ -149,22 +149,25 @@ class RangeServer:
         self.data = data
         self.url = ""
         self.request_count = 0
+        self.range_headers: list[str] = []
         self._faults: deque[str] = deque()
         self._lock = threading.Lock()
 
     def inject(self, fault: str, times: int = 1) -> None:
         """Apply ``fault`` to the next ``times`` requests.
 
-        Faults: ``status:<code>``, ``close_mid_body``, ``short_body``, ``long_body``,
-        ``ignore_range``, ``wrong_content_range`` and ``no_content_range``.
+        Faults: ``status:<code>``, ``status:<code>:retry-after=<value>`` (sends the status with
+        a Retry-After header carrying ``<value>`` verbatim), ``close_mid_body``, ``short_body``,
+        ``long_body``, ``ignore_range``, ``wrong_content_range`` and ``no_content_range``.
         """
         with self._lock:
             self._faults.extend([fault] * times)
 
-    def next_request(self) -> str | None:
-        """Count a request and return the fault to apply to it, if any."""
+    def next_request(self, range_header: str) -> str | None:
+        """Count a request, record its Range header and return the fault to apply, if any."""
         with self._lock:
             self.request_count += 1
+            self.range_headers.append(range_header)
             return self._faults.popleft() if self._faults else None
 
 
@@ -179,7 +182,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         state = self.server.state
-        fault = state.next_request()
+        fault = state.next_request(self.headers.get("Range", ""))
         try:
             self._respond(state.data, fault)
         except (BrokenPipeError, ConnectionResetError):
@@ -187,7 +190,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _respond(self, data: bytes, fault: str | None) -> None:
         if fault is not None and fault.startswith("status:"):
-            self.send_response(int(fault.removeprefix("status:")))
+            code, _, retry_after = fault.removeprefix("status:").partition(":retry-after=")
+            self.send_response(int(code))
+            if retry_after:
+                self.send_header("Retry-After", retry_after)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return

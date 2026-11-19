@@ -11,6 +11,7 @@ import numpy as np
 import pydicom
 import pytest
 from numpy.typing import NDArray
+from pydicom.dataset import Dataset
 from pydicom.encaps import encapsulate, generate_frames
 from pydicom.errors import InvalidDicomError
 from pydicom.uid import JPEGBaseline8Bit, generate_uid
@@ -248,6 +249,8 @@ def test_geometry_summarises_spacing_thickness_and_encoding(dicom_slice: SliceFa
     assert geometry.bits_stored == 12
     assert geometry.pixel_representation == 0
     assert geometry.transfer_syntax_uid == "1.2.840.10008.1.2.1"
+    assert geometry.image_orientation == (1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+    assert all(type(value) is float for value in geometry.image_orientation)
     for name in (
         "row_spacing_mm",
         "column_spacing_mm",
@@ -346,6 +349,8 @@ def test_each_missing_required_tag_is_named(dicom_slice: SliceFactory, keyword: 
     ("keyword", "value"),
     [
         ("PixelSpacing", [0.7]),
+        ("PixelSpacing", [0.0, 0.7]),
+        ("PixelSpacing", [0.7, -0.7]),
         ("ImagePositionPatient", [0.0, 0.0, "NaN"]),
         ("Rows", [4, 4]),
         ("PhotometricInterpretation", ""),
@@ -460,6 +465,25 @@ def test_fewer_than_two_slices_are_rejected(dicom_slice: SliceFactory, count: in
     slices = stack(dicom_slice)[:count]
 
     assert_rejected(as_entries(slices), InconsistentSliceGeometryError, "at least 2 slices")
+
+
+def test_any_decode_exception_is_mapped_without_its_message(
+    dicom_slice: SliceFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sentinel = "SENTINEL-VALUE-FROM-THE-STREAM"
+
+    def failing(self: Dataset) -> NDArray[np.int16]:
+        raise KeyError(sentinel)
+
+    monkeypatch.setattr(Dataset, "pixel_array", property(failing))
+
+    error = assert_rejected(
+        as_entries(stack(dicom_slice)), UnsupportedPixelEncodingError, "entry 0: .*not be decoded"
+    )
+
+    assert "KeyError" in str(error)
+    assert sentinel not in str(error)
+    assert sentinel not in "".join(traceback.format_exception(error))
 
 
 def test_truncated_native_pixel_data_is_rejected(dicom_slice: SliceFactory) -> None:
