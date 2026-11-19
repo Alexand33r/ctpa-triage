@@ -87,3 +87,7 @@ class InconsistentSliceGeometryError(IngestError):
 
 class HuRangeError(IngestError):
     """Rescaled Hounsfield units fall outside the int16 range."""
+
+
+class ContractViolationError(IngestError):
+    """Worker output breaks the store contract: shape, dtype or spec hash."""
