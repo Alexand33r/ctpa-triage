@@ -30,9 +30,11 @@ logger = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT_SECONDS = 10.0
 READ_TIMEOUT_SECONDS = 60.0
-MAX_ATTEMPTS = 3
-BACKOFF_BASE_SECONDS = 1.0
-BACKOFF_CAP_SECONDS = 30.0
+MAX_ATTEMPTS = 6
+BACKOFF_BASE_SECONDS = 2.0
+BACKOFF_CAP_SECONDS = 60.0
+DEADLINE_BASE_SECONDS = 120.0
+DEADLINE_MIN_BYTES_PER_SECOND = 250_000
 
 LOCAL_HEADER_SIGNATURE = 0x04034B50
 DATA_DESCRIPTOR_SIGNATURE = 0x08074B50
@@ -43,6 +45,7 @@ LOCAL_HEADER = struct.Struct("<IHHHHHIIIHH")
 UINT32 = struct.Struct("<I")
 
 _CONTENT_RANGE = re.compile(r"bytes (\d+)-(\d+)/(\d+|\*)")
+_SECONDS = re.compile(r"[0-9]+")
 
 
 @dataclass(frozen=True)
@@ -55,7 +58,14 @@ class FetchedEntry:
 
 
 class _RetryableError(Exception):
-    """Internal signal that an attempt failed in a way that may succeed on retry."""
+    """Internal signal that an attempt failed in a way that may succeed on retry.
+
+    ``retry_after`` is the whole number of seconds the server asked to wait, if it did.
+    """
+
+    def __init__(self, kind: str, retry_after: int | None = None) -> None:
+        super().__init__(kind)
+        self.retry_after = retry_after
 
 
 def build_client() -> httpx.Client:
@@ -75,63 +85,101 @@ def fetch_span(
     end_is_upper_bound: bool,
     sleep: Callable[[float], None] = time.sleep,
     rng: random.Random | None = None,
-) -> bytes:
-    """Fetch the bytes ``[start, end)`` of ``url`` with one range GET per attempt.
+    *,
+    clock: Callable[[], float] = time.monotonic,
+) -> bytearray:
+    """Fetch the bytes ``[start, end)`` of ``url``, resuming after each failed attempt.
 
     When ``end_is_upper_bound`` is true the server may return fewer bytes, ending earlier.
-    Transport errors, 429, 5xx and short bodies are retried with full-jitter backoff, up to
-    ``MAX_ATTEMPTS`` attempts in total.
+    Transport errors, 429, 5xx, short bodies and attempts that outlast their deadline are
+    retried, up to ``MAX_ATTEMPTS`` attempts in total. Bytes received by a failed attempt are
+    kept and the next attempt requests only the rest. The wait before a retry is full-jitter
+    backoff, or the ``Retry-After`` seconds of a 429 or 503 response, at most
+    ``BACKOFF_CAP_SECONDS``. The first response that passes the Content-Range checks fixes the
+    end of the span.
 
     Raises:
         RangeResponseError: a non-retryable status or a mismatching Content-Range.
         RetriesExhaustedError: every attempt failed with a retryable error.
     """
     rng = rng if rng is not None else random.Random()
+    progress = _Progress(start, end, end_is_upper_bound)
     for attempt in range(1, MAX_ATTEMPTS + 1):
+        retry_after = None
         try:
-            return _fetch_once(client, url, start, end, end_is_upper_bound)
-        except (_RetryableError, ShortBodyError) as failure:
+            _fetch_once(client, url, progress, clock)
+            return progress.body
+        except _RetryableError as failure:
+            kind = str(failure)
+            retry_after = failure.retry_after
+        except ShortBodyError as failure:
             kind = str(failure)
         if attempt < MAX_ATTEMPTS:
             logger.warning(
                 "range request attempt %d of %d failed (%s), retrying", attempt, MAX_ATTEMPTS, kind
             )
-            backoff = min(BACKOFF_CAP_SECONDS, BACKOFF_BASE_SECONDS * 2 ** (attempt - 1))
-            sleep(rng.uniform(0, backoff))
+            if retry_after is None:
+                backoff = min(BACKOFF_CAP_SECONDS, BACKOFF_BASE_SECONDS * 2 ** (attempt - 1))
+                sleep(rng.uniform(0, backoff))
+            else:
+                sleep(float(min(retry_after, BACKOFF_CAP_SECONDS)))
     raise RetriesExhaustedError(
         f"range request failed on all {MAX_ATTEMPTS} attempts, last failure: {kind}"
     ) from None
 
 
+@dataclass
+class _Progress:
+    """The span being fetched and the bytes received so far, kept across attempts."""
+
+    start: int
+    end: int
+    end_is_upper_bound: bool
+    body: bytearray = field(default_factory=bytearray)
+    received: int = 0
+    fixed: bool = False
+
+
 def _fetch_once(
-    client: httpx.Client, url: str, start: int, end: int, end_is_upper_bound: bool
-) -> bytes:
-    """Run one range GET and return the validated body."""
+    client: httpx.Client, url: str, progress: _Progress, clock: Callable[[], float]
+) -> None:
+    """Run one range GET for the bytes still missing and store its body in ``progress``."""
+    remaining = progress.end - progress.start - progress.received
+    deadline = clock() + DEADLINE_BASE_SECONDS + remaining / DEADLINE_MIN_BYTES_PER_SECOND
+    range_header = f"bytes={progress.start + progress.received}-{progress.end - 1}"
     try:
-        with client.stream("GET", url, headers={"Range": f"bytes={start}-{end - 1}"}) as response:
-            expected = _validated_length(response, start, end, end_is_upper_bound)
-            body = bytearray()
-            for chunk in response.iter_raw():
-                body += chunk
-                if len(body) > expected:
-                    raise RangeResponseError(
-                        f"range response body exceeds its Content-Range length of {expected} bytes"
-                    )
+        with client.stream("GET", url, headers={"Range": range_header}) as response:
+            _check_response(response, progress)
+            with memoryview(progress.body) as view:
+                for chunk in response.iter_raw():
+                    received = progress.received
+                    if received + len(chunk) > len(progress.body):
+                        raise RangeResponseError(
+                            "range response body exceeds its Content-Range length"
+                        )
+                    view[received : received + len(chunk)] = chunk
+                    progress.received = received + len(chunk)
+                    if progress.received < len(progress.body) and clock() > deadline:
+                        raise _RetryableError("deadline")
     except httpx.TransportError as error:
         raise _RetryableError(type(error).__name__) from None
     except (httpx.HTTPError, httpx.InvalidURL) as error:
         raise RangeResponseError(f"range request failed: {type(error).__name__}") from None
-    if len(body) < expected:
-        raise ShortBodyError(f"range response body has {len(body)} of {expected} bytes")
-    return bytes(body)
+    if progress.received < len(progress.body):
+        raise ShortBodyError(
+            f"range response body has {progress.received} of {len(progress.body)} bytes"
+        )
 
 
-def _validated_length(
-    response: httpx.Response, start: int, end: int, end_is_upper_bound: bool
-) -> int:
-    """Check the status and Content-Range of a response and return the declared body length."""
+def _check_response(response: httpx.Response, progress: _Progress) -> None:
+    """Check the status and Content-Range of a response against the bytes still missing.
+
+    The first response that passes fixes the end of the span and allocates the body.
+    """
     status = response.status_code
-    if status == 429 or status >= 500:
+    if status == 429 or status == 503:
+        raise _RetryableError(f"HTTP {status}", _retry_after(response))
+    if status >= 500:
         raise _RetryableError(f"HTTP {status}")
     if status != 206:
         raise RangeResponseError(f"range request got HTTP {status} instead of 206")
@@ -139,13 +187,25 @@ def _validated_length(
     if match is None:
         raise RangeResponseError("range response has a missing or malformed Content-Range")
     first, last = int(match[1]), int(match[2])
-    last_ok = last <= end - 1 if end_is_upper_bound else last == end - 1
-    if first != start or last < first or not last_ok:
+    last_ok = last <= progress.end - 1 if progress.end_is_upper_bound else last == progress.end - 1
+    if first != progress.start + progress.received or last < first or not last_ok:
         raise RangeResponseError("range response Content-Range does not match the request")
-    return last - first + 1
+    if not progress.fixed:
+        progress.end = last + 1
+        progress.end_is_upper_bound = False
+        progress.body = bytearray(last - first + 1)
+        progress.fixed = True
 
 
-def iter_entries(span: bytes, span_start: int, entries: pd.DataFrame) -> Iterator[FetchedEntry]:
+def _retry_after(response: httpx.Response) -> int | None:
+    """Return the Retry-After header as whole seconds, or None unless it is a plain integer."""
+    value = response.headers.get("Retry-After", "")
+    return int(value) if _SECONDS.fullmatch(value) else None
+
+
+def iter_entries(
+    span: bytes | bytearray, span_start: int, entries: pd.DataFrame
+) -> Iterator[FetchedEntry]:
     """Parse, inflate and CRC-verify each entry of ``entries`` from a fetched span.
 
     ``entries`` is one value of ``entries_by_study``; its row order gives the positions.
@@ -179,7 +239,7 @@ def iter_entries(span: bytes, span_start: int, entries: pd.DataFrame) -> Iterato
 
 
 def _parse_entry(
-    span: bytes,
+    span: bytes | bytearray,
     position: int,
     filename: str,
     offset: int,
@@ -212,7 +272,7 @@ def _parse_entry(
 
     crc = _descriptor_crc(span, position, data_end) if flags & FLAG_DATA_DESCRIPTOR else header_crc
     raw = span[data_start:data_end]
-    data = raw if method == METHOD_STORED else _inflate(raw, position, file_size)
+    data = bytes(raw) if method == METHOD_STORED else _inflate(raw, position, file_size)
     if len(data) != file_size:
         raise InflatedSizeError(
             f"entry {position}: data is {len(data)} bytes, the index records {file_size}"
@@ -222,7 +282,7 @@ def _parse_entry(
     return FetchedEntry(position=position, filename=filename, data=data)
 
 
-def _descriptor_crc(span: bytes, position: int, data_end: int) -> int:
+def _descriptor_crc(span: bytes | bytearray, position: int, data_end: int) -> int:
     """Return the CRC32 from the data descriptor at ``data_end``, with or without its signature."""
     crc_at = data_end
     if data_end + UINT32.size <= len(span) and (
@@ -235,7 +295,7 @@ def _descriptor_crc(span: bytes, position: int, data_end: int) -> int:
     return crc
 
 
-def _inflate(raw: bytes, position: int, file_size: int) -> bytes:
+def _inflate(raw: bytes | bytearray, position: int, file_size: int) -> bytes:
     """Inflate raw deflate data, producing at most ``file_size + 1`` bytes."""
     inflater = zlib.decompressobj(-15)
     try:

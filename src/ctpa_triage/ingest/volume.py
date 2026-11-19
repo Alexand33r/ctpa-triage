@@ -57,6 +57,7 @@ class StudyGeometry:
     bits_stored: int
     pixel_representation: int
     transfer_syntax_uid: str
+    image_orientation: tuple[float, float, float, float, float, float]
 
 
 @dataclass(frozen=True)
@@ -129,7 +130,7 @@ def _read_slice(entry: FetchedEntry) -> _Slice:
         columns=_integer(dataset, "Columns", position),
         bits_stored=_integer(dataset, "BitsStored", position),
         pixel_representation=_integer(dataset, "PixelRepresentation", position),
-        spacing=_numbers(dataset, "PixelSpacing", position, 2),
+        spacing=_spacing(dataset, position),
         orientation=_numbers(dataset, "ImageOrientationPatient", position, 6),
         image_position=_numbers(dataset, "ImagePositionPatient", position, 3),
         slope=_numbers(dataset, "RescaleSlope", position, 1)[0],
@@ -182,6 +183,14 @@ def _integer(dataset: Dataset, keyword: str, position: int) -> int:
 def _numbers(dataset: Dataset, keyword: str, position: int, count: int) -> tuple[float, ...]:
     """Return exactly ``count`` finite numbers from a tag."""
     return _parse_numbers(_required(dataset, keyword, position), keyword, position, count)
+
+
+def _spacing(dataset: Dataset, position: int) -> tuple[float, ...]:
+    """Return the two PixelSpacing values, rejecting a non-positive one."""
+    spacing = _numbers(dataset, "PixelSpacing", position, 2)
+    if not all(value > 0 for value in spacing):
+        raise _invalid("PixelSpacing", position)
+    return spacing
 
 
 def _parse_numbers(value: Any, keyword: str, position: int, count: int) -> tuple[float, ...]:
@@ -291,11 +300,11 @@ def _decode(ordered: list[_Slice]) -> NDArray[np.int16]:
         assert dataset is not None
         try:
             stored = dataset.pixel_array
-        # pydicom raises RuntimeError when no available plugin can decode the stream and
-        # ValueError when native pixel data does not have the expected length.
-        except (RuntimeError, ValueError):
+        # pydicom and its plugins raise many exception types for undecodable data, and their
+        # messages may quote values from the stream, so only the class name is reported.
+        except Exception as error:
             raise UnsupportedPixelEncodingError(
-                f"entry {record.position}: pixel data could not be decoded"
+                f"entry {record.position}: pixel data could not be decoded ({type(error).__name__})"
             ) from None
         del dataset
         if stored.shape != shape or stored.dtype != expected_dtype:
@@ -317,6 +326,7 @@ def _decode(ordered: list[_Slice]) -> NDArray[np.int16]:
 def _geometry(ordered: list[_Slice]) -> StudyGeometry:
     """Summarise the source geometry of the sorted slices."""
     first = ordered[0]
+    o0, o1, o2, o3, o4, o5 = first.orientation
     gaps = np.diff([record.projection for record in ordered])
     thicknesses = [record.thickness for record in ordered if record.thickness is not None]
     return StudyGeometry(
@@ -334,4 +344,5 @@ def _geometry(ordered: list[_Slice]) -> StudyGeometry:
         bits_stored=first.bits_stored,
         pixel_representation=first.pixel_representation,
         transfer_syntax_uid=first.transfer_syntax,
+        image_orientation=(o0, o1, o2, o3, o4, o5),
     )
