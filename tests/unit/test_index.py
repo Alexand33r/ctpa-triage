@@ -15,6 +15,7 @@ from ctpa_triage.ingest.index import (
     SPAN_COLUMNS,
     compute_study_spans,
     entries_by_study,
+    entries_in_span,
     load_zip_index,
 )
 
@@ -208,3 +209,39 @@ def test_a_study_absent_from_the_index_is_absent_from_the_result() -> None:
 
 def test_entries_by_study_of_an_index_without_train_entries_is_empty() -> None:
     assert entries_by_study(make_index([("test/t1/s/x.dcm", 100, 8, 10, 20)])) == {}
+
+
+def _sorted_files(rows: list[Row]) -> pd.DataFrame:
+    index = make_index(rows)
+    files = index.loc[~index["filename"].str.endswith("/")]
+    return files.sort_values("header_offset", kind="stable").reset_index(drop=True)
+
+
+def test_entries_in_span_matches_entries_by_study_for_every_span() -> None:
+    files = _sorted_files(BASE)
+    spans = compute_study_spans(make_index(BASE))
+    expected = entries_by_study(make_index(BASE))
+    for key, start, end in zip(
+        spans["study_key"], spans["start_offset"], spans["end_offset"], strict=True
+    ):
+        pd.testing.assert_frame_equal(entries_in_span(files, start, end), expected[key])
+
+
+def test_entries_in_span_covers_the_upper_bound_of_the_last_study() -> None:
+    rows: list[Row] = [("test/t/s/x.dcm", 0, 8, 10, 20), ("train/a/s/1.dcm", 100, 8, 5, 9)]
+    spans = compute_study_spans(make_index(rows))
+    result = entries_in_span(_sorted_files(rows), spans["start_offset"][0], spans["end_offset"][0])
+    assert result["filename"].tolist() == ["train/a/s/1.dcm"]
+    assert list(result.columns) == INDEX_COLUMNS
+
+
+def test_entries_in_span_is_half_open_and_keeps_order_for_equal_offsets() -> None:
+    rows: list[Row] = [
+        ("train/a/s/2.dcm", 100, 8, 5, 9),
+        ("train/a/s/1.dcm", 100, 8, 5, 9),
+        ("train/b/s/1.dcm", 200, 8, 5, 9),
+    ]
+    result = entries_in_span(_sorted_files(rows), 100, 200)
+    assert result["filename"].tolist() == ["train/a/s/2.dcm", "train/a/s/1.dcm"]
+    assert result.index.tolist() == [0, 1]
+    assert entries_in_span(_sorted_files(rows), 150, 200).empty
