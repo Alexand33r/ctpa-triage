@@ -96,6 +96,20 @@ def compute_study_spans(index: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+def entries_in_span(entries: pd.DataFrame, start_offset: int, end_offset: int) -> pd.DataFrame:
+    """Return the rows of ``entries`` whose header offset lies in ``[start_offset, end_offset)``.
+
+    ``entries`` must hold the non-directory entries of the index sorted by header offset (stable),
+    so the rows of one span of ``compute_study_spans`` are exactly one study's entries in the
+    order ``entries_by_study`` gives them. The bounds are found by binary search, without any
+    per-row string work. The result holds ``INDEX_COLUMNS`` with a reset index.
+    """
+    offsets = entries["header_offset"].to_numpy()
+    first = int(np.searchsorted(offsets, start_offset, side="left"))
+    stop = int(np.searchsorted(offsets, end_offset, side="left"))
+    return entries.iloc[first:stop].loc[:, INDEX_COLUMNS].reset_index(drop=True)
+
+
 def entries_by_study(index: pd.DataFrame) -> dict[str, pd.DataFrame]:
     """Group the non-directory train/ entries of the whole index by study in one pass.
 

@@ -1,9 +1,13 @@
 """Shared fixtures: synthetic zip archives, a local HTTP range server with fault injection,
-synthetic DICOM CT slices and synthetic chest CT phantoms."""
+synthetic DICOM CT slices, synthetic chest CT phantoms, a synthetic train/ store of whole studies
+and isolation of the worker module's process state."""
 
+import importlib
 import io
+import logging
 import random
 import re
+import signal
 import threading
 import zipfile
 from collections import deque
@@ -27,7 +31,15 @@ from pydicom.uid import (
     generate_uid,
 )
 
-from ctpa_triage.ingest.index import INDEX_COLUMNS
+from ctpa_triage.ingest import worker
+from ctpa_triage.ingest.index import INDEX_COLUMNS, compute_study_spans
+from ctpa_triage.ingest.subset import (
+    LABEL_COLUMNS,
+    SELECTION_COLUMNS,
+    STUDY_COLUMN,
+    assign_terciles,
+    derive_study_labels,
+)
 
 
 @dataclass(frozen=True)
@@ -627,3 +639,193 @@ def ct_phantom() -> PhantomFactory:
     the field of view of 512 x 512 at 0.7 mm. The right lung lies at negative x, image left.
     """
     return build_phantom
+
+
+# numcodecs ships no type information, so the blosc module is reached through importlib.
+_BLOSC = importlib.import_module("numcodecs.blosc")
+_USE_THREADS = "use_threads"
+
+
+@pytest.fixture(autouse=True)
+def _worker_state() -> Iterator[None]:
+    """Undo what ``worker.initialize`` changes in the test process after every test.
+
+    Closes the worker's HTTP client, resets the module slots, and restores the SIGINT handler,
+    the httpx and httpcore logger levels and the blosc thread setting.
+    """
+    sigint = signal.getsignal(signal.SIGINT)
+    levels = {name: logging.getLogger(name).level for name in worker.QUIET_LOGGERS}
+    threads = getattr(_BLOSC, _USE_THREADS)
+    try:
+        yield
+    finally:
+        if worker._CLIENT is not None:
+            worker._CLIENT.close()
+        worker._CLIENT = None
+        worker._URL = None
+        worker._SLOT = None
+        signal.signal(signal.SIGINT, sigint)
+        for name, level in levels.items():
+            logging.getLogger(name).setLevel(level)
+        setattr(_BLOSC, _USE_THREADS, threads)
+
+
+PHANTOM_SHAPE = (8, 48, 48)
+PHANTOM_SPACING_MM = 7.5
+PHANTOM_Z_SPACING_MM = 5.0
+TAIL_ENTRY = "test/T1/S1/0000.dcm"
+_GROUP_FLAGS = (
+    {"negative_exam_for_pe": 1, "indeterminate": 0, "rv_lv_ratio_gte_1": 0, "central_pe": 0},
+    {"negative_exam_for_pe": 0, "indeterminate": 1, "rv_lv_ratio_gte_1": 0, "central_pe": 0},
+    {"negative_exam_for_pe": 0, "indeterminate": 0, "rv_lv_ratio_gte_1": 0, "central_pe": 0},
+    {"negative_exam_for_pe": 0, "indeterminate": 0, "rv_lv_ratio_gte_1": 1, "central_pe": 1},
+)
+
+
+class PhantomStudyFactory(Protocol):
+    """Build the DICOM slices of one small synthetic study."""
+
+    def __call__(
+        self, seed: int = 0, *, slope: float = 1.0, transfer_syntax: TransferSyntaxName = "explicit"
+    ) -> list[bytes]: ...
+
+
+@pytest.fixture
+def phantom_study(dicom_slice: SliceFactory) -> PhantomStudyFactory:
+    """Build one study of 8 axial 48 x 48 slices at 7.5 mm from a seeded ``ct_phantom``.
+
+    ``slope`` and ``transfer_syntax`` are passed to every ``dicom_slice`` call.
+    """
+
+    def build(
+        seed: int = 0, *, slope: float = 1.0, transfer_syntax: TransferSyntaxName = "explicit"
+    ) -> list[bytes]:
+        phantom = build_phantom(
+            shape=PHANTOM_SHAPE,
+            row_spacing_mm=PHANTOM_SPACING_MM,
+            column_spacing_mm=PHANTOM_SPACING_MM,
+            z_spacing_mm=PHANTOM_Z_SPACING_MM,
+            lung_z=(1, 7),
+            seed=seed,
+        )
+        return [
+            dicom_slice(
+                phantom.voxels[z],
+                position=z * PHANTOM_Z_SPACING_MM,
+                pixel_spacing=(PHANTOM_SPACING_MM, PHANTOM_SPACING_MM),
+                slice_thickness=PHANTOM_Z_SPACING_MM,
+                slope=slope,
+                transfer_syntax=transfer_syntax,
+            )
+            for z in range(PHANTOM_SHAPE[0])
+        ]
+
+    return build
+
+
+@dataclass(frozen=True)
+class TrainStore:
+    """A data directory with the inputs of an ingestion run and the archive they describe.
+
+    ``keys`` are the study keys in archive order, so ``keys[rank]`` has study id ``s<rank>``.
+    """
+
+    data_dir: Path
+    archive_path: Path
+    index: pd.DataFrame
+    keys: list[str]
+
+    @property
+    def index_path(self) -> Path:
+        return self.data_dir / "rspect" / "metadata" / "zip_index.parquet"
+
+    @property
+    def labels_path(self) -> Path:
+        return self.data_dir / "rspect" / "metadata" / "train.csv"
+
+    @property
+    def selection_path(self) -> Path:
+        return self.data_dir / "rspect" / "derived" / "stage1_selection.parquet"
+
+    def entries_of(self, rank: int) -> pd.DataFrame:
+        """Return the index rows of one study in archive order."""
+        names = self.index["filename"]
+        rows = self.index.loc[names.str.startswith(f"train/{self.keys[rank]}/")]
+        return rows.sort_values("header_offset").reset_index(drop=True)
+
+    def clone(self, data_dir: Path) -> "TrainStore":
+        """Copy the run inputs to another data directory, for a second independent store."""
+        for path in (self.index_path, self.labels_path, self.selection_path):
+            target = data_dir / path.relative_to(self.data_dir)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(path.read_bytes())
+        return TrainStore(data_dir, self.archive_path, self.index, self.keys)
+
+
+class TrainStoreFactory(Protocol):
+    """Build a synthetic train/ archive of whole studies and the inputs of a run over it."""
+
+    def __call__(
+        self,
+        studies: Sequence[Sequence[bytes]],
+        *,
+        compress_type: int = zipfile.ZIP_DEFLATED,
+        stage1: Collection[int] | None = None,
+    ) -> TrainStore: ...
+
+
+@pytest.fixture
+def train_store(tmp_path: Path) -> TrainStoreFactory:
+    """Build ``<tmp>/data`` with ``rspect/metadata/{zip_index.parquet,train.csv}`` and
+    ``rspect/derived/stage1_selection.parquet`` for an archive of the given studies.
+
+    Each study is a list of DICOM file bytes stored under ``train/<key>/SERIES/``, in order,
+    followed by one ``test/`` entry so no train study holds the globally last entry. Labels cycle
+    through negative, indeterminate, positive non-critical and critical. ``stage1`` lists the
+    ranks of the selected studies; by default every study is selected.
+    """
+
+    def build(
+        studies: Sequence[Sequence[bytes]],
+        *,
+        compress_type: int = zipfile.ZIP_DEFLATED,
+        stage1: Collection[int] | None = None,
+    ) -> TrainStore:
+        data_dir = tmp_path / "data"
+        metadata = data_dir / "rspect" / "metadata"
+        metadata.mkdir(parents=True)
+        archive_path = tmp_path / "archive.zip"
+        keys = [f"STUDYKEY{rank:03d}Q" for rank in range(len(studies))]
+        with zipfile.ZipFile(archive_path, "w") as archive:
+            for key, slices in zip(keys, studies, strict=True):
+                for number, data in enumerate(slices):
+                    info = zipfile.ZipInfo(
+                        f"train/{key}/SERIES/{number:04d}.dcm", date_time=(2026, 1, 1, 0, 0, 0)
+                    )
+                    info.compress_type = compress_type
+                    archive.writestr(info, data)
+            archive.writestr(zipfile.ZipInfo(TAIL_ENTRY, date_time=(2026, 1, 1, 0, 0, 0)), b"x")
+        index = _index_of(archive_path)
+        index.to_parquet(metadata / "zip_index.parquet", index=False)
+
+        rows = [
+            {STUDY_COLUMN: key, **_GROUP_FLAGS[rank % len(_GROUP_FLAGS)]}
+            for rank, (key, slices) in enumerate(zip(keys, studies, strict=True))
+            for _ in slices
+        ]
+        train = pd.DataFrame(rows, columns=[STUDY_COLUMN, *LABEL_COLUMNS])
+        train.to_csv(metadata / "train.csv", index=False)
+
+        spans = compute_study_spans(index)
+        selection = spans.merge(derive_study_labels(train), on="study_key")
+        selection["tercile"] = selection["study_key"].map(assign_terciles(spans))
+        chosen = range(len(studies)) if stage1 is None else stage1
+        selection = selection.loc[selection["study_key"].isin([keys[rank] for rank in chosen])]
+        selection_path = data_dir / "rspect" / "derived" / "stage1_selection.parquet"
+        selection_path.parent.mkdir(parents=True)
+        selection.loc[:, SELECTION_COLUMNS].reset_index(drop=True).to_parquet(
+            selection_path, index=False
+        )
+        return TrainStore(data_dir, archive_path, index, keys)
+
+    return build
