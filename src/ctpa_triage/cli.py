@@ -1,3 +1,9 @@
+import logging
+import sys
+import time
+from enum import StrEnum
+from typing import Annotated
+
 import pandas as pd
 import typer
 from pydantic import ValidationError
@@ -5,6 +11,18 @@ from pydantic import ValidationError
 from ctpa_triage import __version__
 from ctpa_triage.ingest.errors import IngestError
 from ctpa_triage.ingest.index import compute_study_spans, load_zip_index
+from ctpa_triage.ingest.logs import run_logging
+from ctpa_triage.ingest.outcome import RetryPolicy
+from ctpa_triage.ingest.report import SUMMARY_COLUMNS, ProgressReporter, summary_lines
+from ctpa_triage.ingest.runner import (
+    EXIT_ABORT,
+    MAX_WORKERS,
+    RunConfig,
+    Subset,
+    default_workers,
+    run_ingestion,
+    spawn_executor_factory,
+)
 from ctpa_triage.ingest.subset import (
     GROUPS,
     TERCILES,
@@ -13,7 +31,23 @@ from ctpa_triage.ingest.subset import (
     select_stage1,
     write_selection,
 )
+from ctpa_triage.ingest.worker import describe_error
 from ctpa_triage.settings import Settings, describe_validation_error
+from ctpa_triage.store.spec import INT16_SPEC, StoreSpec
+from ctpa_triage.store.volume_store import StoreLayout
+
+logger = logging.getLogger(__name__)
+
+SECONDS_PER_MINUTE = 60
+
+
+class StoreSpecChoice(StrEnum):
+    """The store specs ``--store-spec`` accepts."""
+
+    INT16 = "int16"
+
+
+STORE_SPECS: dict[StoreSpecChoice, StoreSpec] = {StoreSpecChoice.INT16: INT16_SPEC}
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -91,3 +125,84 @@ def plan_command() -> None:
     )
     for line in _summary_lines(selection):
         typer.echo(line)
+
+
+def _echo_store_summary(layout: StoreLayout) -> None:
+    """Print the counts of the manifest on stderr, or say that none was written."""
+    if not layout.manifest_path.exists():
+        typer.echo("No manifest was written.", err=True)
+        return
+    manifest = pd.read_parquet(layout.manifest_path, columns=list(SUMMARY_COLUMNS))
+    typer.echo("Store summary:", err=True)
+    for line in summary_lines(manifest):
+        typer.echo(line, err=True)
+
+
+@ingest_app.command("run")
+def run_command(
+    subset: Annotated[
+        Subset, typer.Option(help="Studies to ingest. The full run must be asked for.")
+    ] = Subset.STAGE1,
+    store_spec: Annotated[StoreSpecChoice, typer.Option(help="Stored voxel format.")] = (
+        StoreSpecChoice.INT16
+    ),
+    workers: Annotated[
+        int | None,
+        typer.Option(
+            min=1,
+            max=MAX_WORKERS,
+            help="Worker processes. Default: fetch concurrency plus one.",
+        ),
+    ] = None,
+    retry_quarantined: Annotated[
+        RetryPolicy, typer.Option(help="Which quarantined studies to retry.")
+    ] = RetryPolicy.TRANSIENT,
+    limit: Annotated[
+        int | None, typer.Option(min=0, help="Process at most this many pending studies.")
+    ] = None,
+    max_outage: Annotated[
+        int, typer.Option(min=1, help="Minutes of source outage before the run aborts.")
+    ] = 30,
+    min_free_gb: Annotated[
+        float, typer.Option(min=0, help="Free disk space in GB required to keep going.")
+    ] = 20,
+) -> None:
+    """Ingest the selected studies into the store, resuming from what is already there.
+
+    Prints one progress line every 30 s and a store summary at the end, both on stderr. The
+    exit code is 0 when complete, 3 when complete with quarantined studies, 4 on an abort, 5 on
+    a lock, disk or write error, and 130 when interrupted.
+    """
+    try:
+        settings = Settings()
+    except ValidationError as error:
+        raise _fail("Missing or invalid settings:", *describe_validation_error(error)) from None
+
+    config = RunConfig(
+        data_dir=settings.data_dir,
+        archive_url=settings.archive_url,
+        subset=subset,
+        workers=default_workers(settings.fetch_concurrency) if workers is None else workers,
+        retry_policy=retry_quarantined,
+        limit=limit,
+        max_outage_seconds=max_outage * SECONDS_PER_MINUTE,
+        min_free_gb=min_free_gb,
+        store_spec=STORE_SPECS[store_spec],
+    )
+    layout = StoreLayout.at(settings.data_dir)
+    layout.create()
+    with run_logging(layout.logs_dir, sys.stderr) as log_queue:
+        reporter = ProgressReporter(time.monotonic, lambda line: typer.echo(line, err=True))
+        try:
+            exit_code = run_ingestion(
+                config,
+                executor_factory=spawn_executor_factory,
+                clock=time.monotonic,
+                progress=reporter,
+                log_queue=log_queue,
+            ).exit_code
+        except Exception as error:
+            logger.error("ingestion failed: %s", describe_error(error))
+            exit_code = EXIT_ABORT
+    _echo_store_summary(layout)
+    raise typer.Exit(code=exit_code)
