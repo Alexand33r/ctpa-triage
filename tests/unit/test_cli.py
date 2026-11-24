@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from logging.handlers import QueueHandler
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -19,6 +21,7 @@ import ctpa_triage
 from ctpa_triage.cli import app
 from ctpa_triage.ingest.manifest import build_manifest, write_manifest
 from ctpa_triage.ingest.outcome import RetryPolicy
+from ctpa_triage.ingest.qc import QcReport
 from ctpa_triage.ingest.runner import (
     ProgressSnapshot,
     RunConfig,
@@ -721,3 +724,199 @@ def test_validate_output_carries_neither_a_study_key_nor_the_url(
             assert url not in text
     for study_id in ("s0000", "s0001", "s0002"):
         assert study_id not in result.stdout
+
+
+# ingest qc
+
+QC_TIME = datetime(2026, 11, 24, 10, 30, 5, tzinfo=UTC)
+QC_DIR = Path("rspect", "derived", "qc", "stage1-20261124T103005Z")
+
+
+def qc_cli() -> Result:
+    return CliRunner().invoke(app, ["ingest", "qc"])
+
+
+def fix_qc_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("ctpa_triage.cli._utc_now", lambda: QC_TIME)
+
+
+def snapshot(root: Path) -> dict[Path, bytes]:
+    """Every file under ``root`` except the lock, by path."""
+    return {
+        path: path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and path.name != "LOCK"
+    }
+
+
+def test_qc_writes_the_sheet_and_reports_counts_on_stdout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    ingested = ingested_store()
+    data_dir = configure_valid(monkeypatch, tmp_path)
+    fix_qc_time(monkeypatch)
+    layout = StoreLayout.at(data_dir)
+    before = snapshot(layout.root)
+
+    result = qc_cli()
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""
+    lines = result.stdout.splitlines()
+    assert lines[0] == f"QC sheet: {QC_DIR}/"
+    assert lines[1] == "Studies rendered: 3"
+    assert lines[2] == "Studies per section:"
+    assert sum(int(line.rsplit(": ", 1)[1]) for line in lines[3:]) == 3
+    out_dir = data_dir / QC_DIR
+    assert (out_dir / "index.html").is_file()
+    assert sorted(path.name for path in (out_dir / "tiles").iterdir()) == [
+        "s0000.png",
+        "s0001.png",
+        "s0002.png",
+    ]
+    assert "Generated 2026-11-24 10:30:05 UTC" in (out_dir / "index.html").read_text()
+    assert snapshot(layout.root) == before
+    assert_lock_free(layout)
+    assert str(data_dir) not in result.output
+    assert ingested.server.url not in result.output
+
+
+def test_qc_with_an_unreadable_study_exits_3_and_names_it_on_stderr(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    ingested = ingested_store()
+    data_dir = configure_valid(monkeypatch, tmp_path)
+    fix_qc_time(monkeypatch)
+    layout = StoreLayout.at(data_dir)
+    shard = layout.study_dir("s0001").joinpath("volume.zarr", *SHARD_PATH)
+    shard.write_bytes(shard.read_bytes()[:10])
+
+    result = qc_cli()
+
+    assert result.exit_code == 3
+    assert result.stderr == "s0001: unreadable\n"
+    assert "Studies rendered: 2" in result.stdout
+    out_dir = data_dir / QC_DIR
+    assert not (out_dir / "tiles" / "s0001.png").exists()
+    assert 'class="placeholder"' in (out_dir / "index.html").read_text()
+    assert_lock_free(layout)
+    for text in (result.stdout, result.stderr, (out_dir / "index.html").read_text()):
+        for key in ingested.train.keys:
+            assert key not in text
+        for url in (ingested.server.url, ARCHIVE_URL, "127.0.0.1"):
+            assert url not in text
+
+
+def test_qc_while_the_lock_is_held_exits_5_and_creates_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    ingested_store()
+    data_dir = configure_valid(monkeypatch, tmp_path)
+    fix_qc_time(monkeypatch)
+    layout = StoreLayout.at(data_dir)
+    descriptor = acquire_store_lock(layout.lock_path)
+    assert descriptor is not None
+    try:
+        result = qc_cli()
+    finally:
+        os.close(descriptor)
+
+    assert result.exit_code == 5
+    assert result.stderr == "Another process holds the store lock.\n"
+    assert result.stdout == ""
+    assert not (data_dir / "rspect" / "derived" / "qc").exists()
+
+
+@pytest.mark.parametrize("existing", [None, "root"], ids=["no_root", "no_studies"])
+def test_qc_without_a_store_exits_1_and_creates_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, existing: str | None
+) -> None:
+    layout = StoreLayout.at(configure_valid(monkeypatch, tmp_path))
+    if existing:
+        layout.root.mkdir(parents=True)
+    before = sorted(tmp_path.rglob("*"))
+
+    result = qc_cli()
+
+    assert result.exit_code == 1
+    assert result.stderr == "Store not found.\n"
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+def test_qc_without_a_manifest_exits_1_and_creates_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    create_store(configure_valid(monkeypatch, tmp_path))
+    before = sorted(tmp_path.rglob("*"))
+
+    result = qc_cli()
+
+    assert result.exit_code == 1
+    assert result.stderr == "Manifest not found. Run ingest first.\n"
+    assert result.stdout == ""
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+def test_qc_into_an_existing_output_directory_exits_1_and_keeps_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    ingested_store()
+    data_dir = configure_valid(monkeypatch, tmp_path)
+    fix_qc_time(monkeypatch)
+    out_dir = data_dir / QC_DIR
+    out_dir.mkdir(parents=True)
+    (out_dir / "keep.txt").write_text("x")
+
+    result = qc_cli()
+
+    assert result.exit_code == 1
+    assert result.stderr == "Output directory already exists.\n"
+    assert result.stdout == ""
+    assert [path.name for path in out_dir.iterdir()] == ["keep.txt"]
+    assert_lock_free(StoreLayout.at(data_dir))
+
+
+def test_qc_with_invalid_settings_exits_1_and_never_echoes_values(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    configure(monkeypatch, tmp_path, CTPA_ARCHIVE_URL="http://leak.invalid/token-4711")
+
+    result = qc_cli()
+
+    assert result.exit_code == 1
+    assert "Missing or invalid settings:" in result.output
+    for leaked in ("leak.invalid", "token-4711"):
+        assert leaked not in result.output
+
+
+def test_qc_failure_exits_4_hides_the_message_and_releases_the_lock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    ingested_store()
+    data_dir = configure_valid(monkeypatch, tmp_path)
+
+    def fail(layout: StoreLayout, out_dir: Path, **kwargs: Any) -> QcReport:
+        raise RuntimeError("bad study study-key-4711")
+
+    monkeypatch.setattr("ctpa_triage.cli.build_qc_sheet", fail)
+
+    result = qc_cli()
+
+    assert result.exit_code == 4
+    assert result.stderr.startswith("QC failed: RuntimeError at ")
+    assert "study-key-4711" not in result.output
+    assert result.stdout == ""
+    assert_lock_free(StoreLayout.at(data_dir))
+
+
+def test_qc_names_the_output_directory_after_the_utc_time(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    ingested_store()
+    data_dir = configure_valid(monkeypatch, tmp_path)
+
+    result = qc_cli()
+
+    assert result.exit_code == 0, result.output
+    [created] = (data_dir / "rspect" / "derived" / "qc").iterdir()
+    assert re.fullmatch(r"stage1-\d{8}T\d{6}Z", created.name)

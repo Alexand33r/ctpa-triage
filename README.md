@@ -109,6 +109,31 @@ Exit codes:
 | 4 | Unexpected error. |
 | 5 | Another process holds the store lock. |
 
+### Visual QC
+
+```sh
+ctpa-triage ingest qc
+```
+
+The command writes a static HTML sheet of the stage-1 lung crops to `<data_dir>/rspect/derived/qc/stage1-<UTC timestamp>/`, and prints that path relative to the data directory. It has no options. It reads the store only, takes the store lock, and fails if the output directory already exists.
+
+The sheet covers every study that is done and in stage 1. Each study gets one tile, `tiles/<study_id>.png`: the axial, coronal and sagittal views through the middle of the stored volume in the lung window (level -600 HU, width 1500 HU), side by side. The side views are resampled along z to the physical aspect ratio, with superior at the top. `index.html` groups the studies by mask status (`no_component`, `narrow`, `short_extent`, `ok`) and then by label group, and shows study id, group, mask status, stored slices, lung volume (ml) and lung z-extent (mm) under each tile. The header shows the generation time (UTC), the spec hash and the store spec hash. Open it in a browser. Look at the non-`ok` sections first.
+
+A study whose volume cannot be read gets a placeholder instead of a tile. stdout has the counts per section. stderr has one line per unreadable study, `<study_id>: unreadable`.
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | Every study rendered. |
+| 1 | Settings invalid, no store or manifest, or the output directory exists. |
+| 2 | Usage error. |
+| 3 | At least one unreadable study. |
+| 4 | Unexpected error. |
+| 5 | Another process holds the store lock. |
+
+QC sheets are derived images. They stay under the data directory and are never committed, shared or placed in a synced folder.
+
 ### Repair the store
 
 1. Make sure no `ctpa-triage ingest run` is active.

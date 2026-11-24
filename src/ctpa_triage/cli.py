@@ -2,6 +2,7 @@ import logging
 import os
 import sys
 import time
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated
 
@@ -14,6 +15,7 @@ from ctpa_triage.ingest.errors import IngestError
 from ctpa_triage.ingest.index import compute_study_spans, load_zip_index
 from ctpa_triage.ingest.logs import run_logging
 from ctpa_triage.ingest.outcome import RetryPolicy
+from ctpa_triage.ingest.qc import QcReport, build_qc_sheet
 from ctpa_triage.ingest.report import SUMMARY_COLUMNS, ProgressReporter, summary_lines
 from ctpa_triage.ingest.runner import (
     EXIT_ABORT,
@@ -264,3 +266,74 @@ def validate_command() -> None:
     for line in count_lines(report):
         typer.echo(line)
     raise typer.Exit(code=EXIT_DEFECTS if report.has_defects else EXIT_CLEAN)
+
+
+EXIT_UNREADABLE = 3
+QC_TIMESTAMP_FORMAT = "%Y%m%dT%H%M%SZ"
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+@ingest_app.command("qc")
+def qc_command() -> None:
+    """Write a visual QC sheet of the stage-1 lung crops under the data directory.
+
+    Renders three orthogonal lung-window views per stored stage-1 study into
+    ``<data_dir>/rspect/derived/qc/stage1-<UTC timestamp>/``. The sheet is derived data: it stays
+    under the data directory. Prints the output path and the counts per section on stdout and one
+    line per unreadable study on stderr. The exit code is 0 when every study rendered, 1 when
+    settings are invalid, the store or manifest is missing or the output directory exists, 3 with
+    at least one unreadable study, 4 on an unexpected error and 5 when another process holds the
+    store lock.
+    """
+    try:
+        settings = Settings()
+    except ValidationError as error:
+        raise _fail("Missing or invalid settings:", *describe_validation_error(error)) from None
+
+    layout = StoreLayout.at(settings.data_dir)
+    if not layout.studies_dir.is_dir():
+        raise _fail("Store not found.")
+    if not layout.manifest_path.is_file():
+        raise _fail("Manifest not found. Run ingest first.")
+    started = _utc_now()
+    out_dir = (
+        settings.data_dir
+        / "rspect"
+        / "derived"
+        / "qc"
+        / f"stage1-{started.strftime(QC_TIMESTAMP_FORMAT)}"
+    )
+    report: QcReport | None = None
+    locked = False
+    # typer.Exit is a RuntimeError, so it is raised only after the broad handler below.
+    try:
+        lock = acquire_store_lock(layout.lock_path)
+        if lock is None:
+            locked = True
+        else:
+            try:
+                if not out_dir.exists():
+                    out_dir.mkdir(parents=True)
+                    report = build_qc_sheet(layout, out_dir, generated_at=started)
+            finally:
+                os.close(lock)
+    except Exception as error:
+        typer.echo(f"QC failed: {describe_error(error)}", err=True)
+        raise typer.Exit(code=EXIT_FAILED) from None
+
+    if locked:
+        typer.echo("Another process holds the store lock.", err=True)
+        raise typer.Exit(code=EXIT_LOCKED)
+    if report is None:
+        raise _fail("Output directory already exists.")
+    typer.echo(f"QC sheet: {out_dir.relative_to(settings.data_dir)}/")
+    typer.echo(f"Studies rendered: {report.studies_rendered}")
+    typer.echo("Studies per section:")
+    for (status, group), count in report.section_counts.items():
+        typer.echo(f"  {status}, {group}: {count}")
+    for study_id in report.unreadable:
+        typer.echo(f"{study_id}: unreadable", err=True)
+    raise typer.Exit(code=EXIT_UNREADABLE if report.unreadable else EXIT_CLEAN)
