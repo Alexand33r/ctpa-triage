@@ -1,6 +1,6 @@
 """Shared fixtures: synthetic zip archives, a local HTTP range server with fault injection,
-synthetic DICOM CT slices, synthetic chest CT phantoms, a synthetic train/ store of whole studies
-and isolation of the worker module's process state."""
+synthetic DICOM CT slices, synthetic chest CT phantoms, a synthetic train/ store of whole studies,
+isolation of the worker module's process state and an ingested store built by an in-process run."""
 
 import importlib
 import io
@@ -12,15 +12,17 @@ import threading
 import zipfile
 from collections import deque
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from concurrent.futures import Executor, Future
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import BinaryIO, Literal, Protocol
+from typing import BinaryIO, Literal, ParamSpec, Protocol, TypeVar
 
 import numpy as np
 import pandas as pd
 import pytest
 from numpy.typing import NDArray
+from pydantic import SecretStr
 from pydicom.dataset import Dataset, FileMetaDataset
 from pydicom.encaps import encapsulate
 from pydicom.uid import (
@@ -33,6 +35,8 @@ from pydicom.uid import (
 
 from ctpa_triage.ingest import worker
 from ctpa_triage.ingest.index import INDEX_COLUMNS, compute_study_spans
+from ctpa_triage.ingest.outcome import RetryPolicy
+from ctpa_triage.ingest.runner import RunConfig, Subset, run_ingestion
 from ctpa_triage.ingest.subset import (
     LABEL_COLUMNS,
     SELECTION_COLUMNS,
@@ -40,6 +44,7 @@ from ctpa_triage.ingest.subset import (
     assign_terciles,
     derive_study_labels,
 )
+from ctpa_triage.preprocessing.spec import PreprocessSpec
 
 
 @dataclass(frozen=True)
@@ -827,5 +832,89 @@ def train_store(tmp_path: Path) -> TrainStoreFactory:
             selection_path, index=False
         )
         return TrainStore(data_dir, archive_path, index, keys)
+
+    return build
+
+
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+INGEST_SPEC = PreprocessSpec(output_size=32)
+INGEST_OLD_SPEC = PreprocessSpec(version="v0", output_size=32)
+
+
+class _InlineExecutor(Executor):
+    """Mirrors ``InlineExecutor`` in test_runner.py: initializer once, tasks run synchronously."""
+
+    def __init__(self, initializer: Callable[..., object], initargs: tuple[object, ...]) -> None:
+        initializer(*initargs)
+
+    def submit(self, fn: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs) -> Future[_T]:
+        future: Future[_T] = Future()
+        try:
+            future.set_result(fn(*args, **kwargs))
+        except Exception as error:
+            future.set_exception(error)
+        return future
+
+
+class _FakeClock:
+    """Mirrors ``FakeClock`` in test_runner.py: a monotonic clock advancing 1 s per call."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        self.now += 1.0
+        return self.now
+
+
+@dataclass(frozen=True)
+class IngestedStore:
+    """A train store after one complete in-process ingestion run.
+
+    ``spec`` is the current preprocessing spec of the tests, whatever spec the run used, and
+    ``server`` serves the archive the run read.
+    """
+
+    train: TrainStore
+    server: RangeServer
+    spec: PreprocessSpec
+
+
+class IngestedStoreFactory(Protocol):
+    """Build a store of ``studies`` phantom studies; ``stale`` runs it with an older spec."""
+
+    def __call__(self, *, studies: int = 3, stale: bool = False) -> IngestedStore: ...
+
+
+@pytest.fixture
+def ingested_store(
+    train_store: TrainStoreFactory,
+    phantom_study: PhantomStudyFactory,
+    range_server: Callable[[Path], RangeServer],
+) -> IngestedStoreFactory:
+    """Build a store with a real in-process run over ``train_store`` and ``range_server``.
+
+    The run covers every study with two inline workers and requires exit code 0. Call it once
+    per test: ``train_store`` builds under the test's ``tmp_path``.
+    """
+
+    def build(*, studies: int = 3, stale: bool = False) -> IngestedStore:
+        train = train_store([phantom_study(seed) for seed in range(studies)])
+        server = range_server(train.archive_path)
+        config = RunConfig(
+            data_dir=train.data_dir,
+            archive_url=SecretStr(server.url),
+            subset=Subset.STAGE1,
+            workers=2,
+            retry_policy=RetryPolicy.TRANSIENT,
+            limit=None,
+            max_outage_seconds=1800.0,
+            min_free_gb=0.0,
+            preprocess_spec=INGEST_OLD_SPEC if stale else INGEST_SPEC,
+        )
+        result = run_ingestion(config, executor_factory=_InlineExecutor, clock=_FakeClock())
+        assert result.exit_code == 0
+        return IngestedStore(train=train, server=server, spec=INGEST_SPEC)
 
     return build

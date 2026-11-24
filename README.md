@@ -60,6 +60,64 @@ Every 30 seconds one progress line goes to stderr: `progress: done N | quarantin
 
 A Ctrl-C during startup takes effect only after the preflight, because the index and labels load first.
 
+### Validate the store
+
+```sh
+ctpa-triage ingest validate > validation-report.txt
+```
+
+The command reads the store only. It never reads the archive, the index, `train.csv` or the selection, and it changes nothing in the store. It takes the store lock, so it cannot run while `ingest run` holds it, and a run cannot start while it validates.
+
+It checks:
+
+- Every directory under `store/studies/`. `zarr.json` must parse and carry the spec hashes, and the shard file must exist. `run.json` must be a JSON object. The attributes must agree with the directory name, the store spec, the mask status, and the stored shape and dtype. The voxels must decode, and their sha256 must equal `voxels_sha256`. This last check is the only one that finds a shard damaged by a power loss.
+- Every quarantine record under `store/quarantine/`.
+- `store/manifest.parquet` against the studies on disk.
+
+Defects:
+
+| Defect | Meaning |
+|---|---|
+| `metadata_unreadable` | `zarr.json` is missing, unreadable, or lacks the spec hashes. |
+| `shard_missing` | The shard file `volume.zarr/c/0/0/0` is missing. |
+| `run_record_invalid` | `run.json` is missing or not a JSON object. |
+| `attributes_invalid` | An attribute, the shape or the dtype is inconsistent. |
+| `voxels_unreadable` | The voxels do not decode. |
+| `voxels_mismatch` | The voxels decode, but their sha256 differs from `voxels_sha256`. |
+| `record_invalid` | A quarantine record is unreadable or names another study. |
+| `manifest_mismatch` | A done manifest row disagrees with the study on disk, or a current study's row is not done. |
+| `manifest_missing`, `manifest_unreadable` | Store-level: the manifest is missing while studies exist, or cannot be read with the expected schema. |
+
+These findings are counted but are not defects, and they keep exit code 0:
+
+- stale studies, made with another spec and redone by the next run;
+- quarantine records shadowed by a published study, deleted by the next run;
+- leftovers in `store/tmp/`, wiped by the next run;
+- published studies outside the manifest, which lie outside the last run's subset;
+- unexpected entries, which are counted but never named.
+
+stderr gets one progress line every 30 seconds, `validate: N of M studies checked`. Then it gets one line per defective study, `<study_id>: <defect>, <defect>`, and one line per store-level defect, `store: <defect>`. stdout holds counts only, with no study ids or study keys, so it can be redirected into a report file.
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | No defects. |
+| 1 | Settings invalid, or no store at the data directory. |
+| 2 | Usage error. |
+| 3 | At least one defect. |
+| 4 | Unexpected error. |
+| 5 | Another process holds the store lock. |
+
+### Repair the store
+
+1. Make sure no `ctpa-triage ingest run` is active.
+2. Delete `store/studies/<study_id>` for each study reported with `voxels_mismatch`, `voxels_unreadable` or `attributes_invalid`.
+3. Rerun `ctpa-triage ingest run` with the same subset. It refetches the deleted studies.
+4. Run `ctpa-triage ingest validate` again.
+
+A partial delete is safe: the runner redoes any study directory that is not a complete study.
+
 ### Manual kill-and-resume procedure
 
 Run this once with the stage-1 run, and record the outcome in the ADR 0002 addendum.
@@ -69,4 +127,4 @@ Run this once with the stage-1 run, and record the outcome in the ADR 0002 adden
 3. Check that `store/tmp/` holds only leftovers and `store/studies/` only complete directories.
 4. Rerun the same command to completion. Check that earlier studies were skipped and that the exit code is 0 or 3.
 5. Repeat steps 1 to 4 once with a single Ctrl-C instead of `kill -9`, and once with Wi-Fi off for 2 minutes.
-6. Run the validation command (added in a later task) over the store and record the outcome in the ADR 0002 addendum.
+6. Run `ctpa-triage ingest validate` over the store and record the outcome in the ADR 0002 addendum.

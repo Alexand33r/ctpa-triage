@@ -23,6 +23,7 @@ a full path, which would contain the home directory.
 """
 
 import dataclasses
+import fcntl
 import hashlib
 import importlib
 import json
@@ -48,6 +49,8 @@ FaultHook = Callable[[str], None]
 SCHEMA_VERSION = 1
 VOLUME_DIRNAME = "volume.zarr"
 METADATA_FILENAME = "zarr.json"
+SHARD_PATH = ("c", "0", "0", "0")
+"""The path of the one shard file inside ``volume.zarr``."""
 RESERVED_ATTRIBUTES = frozenset(
     {"schema_version", "store_spec", "store_spec_hash", "voxels_sha256"}
 )
@@ -319,8 +322,9 @@ def scan_studies(studies_dir: Path) -> dict[str, StudyEntry]:
     """Return the published studies under ``studies_dir``, keyed by study id.
 
     A study is listed when ``<study_id>/volume.zarr/zarr.json`` parses and carries string
-    ``spec_hash`` and ``store_spec_hash`` attributes. Only ``zarr.json`` is read, never the shard.
-    Every other directory, stray file or unreadable ``zarr.json`` is absent from the result.
+    ``spec_hash`` and ``store_spec_hash`` attributes, and the shard file exists. Only ``zarr.json``
+    is read; the shard is checked with a stat and never read. Every other directory, stray file,
+    unreadable ``zarr.json`` or missing shard is absent from the result.
     """
     entries: dict[str, StudyEntry] = {}
     for child in sorted(studies_dir.iterdir()):
@@ -335,11 +339,27 @@ def scan_studies(studies_dir: Path) -> dict[str, StudyEntry]:
             continue
         spec_hash = attributes.get("spec_hash")
         layout_hash = attributes.get("store_spec_hash")
-        if isinstance(spec_hash, str) and isinstance(layout_hash, str):
+        if not (isinstance(spec_hash, str) and isinstance(layout_hash, str)):
+            continue
+        if child.joinpath(VOLUME_DIRNAME, *SHARD_PATH).is_file():
             entries[child.name] = StudyEntry(
                 study_id=child.name, spec_hash=spec_hash, store_spec_hash=layout_hash
             )
     return entries
+
+
+def acquire_store_lock(path: Path) -> int | None:
+    """Return a descriptor holding an exclusive flock on ``path``, or None if it is held.
+
+    The file is created if it does not exist. The caller releases the lock with ``os.close``.
+    """
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(descriptor)
+        return None
+    return descriptor
 
 
 def clear_directory(directory: Path) -> None:

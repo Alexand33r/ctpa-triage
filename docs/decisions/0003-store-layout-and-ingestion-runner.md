@@ -375,6 +375,35 @@ applies, because decision 7 has no semaphore.
    `write_volume` refuses to write otherwise.
 4. `blocksize` is a `StoreSpec` field, so every codec parameter is covered by `store_spec_hash`.
 
+## Amendments from task 6
+
+1. Resume. A published directory that is not a complete study is redone through the replace path
+   of decision 4. That covers a `zarr.json` that is missing or unreadable, missing hashes, or a
+   missing shard file. Before, the run aborted with exit 4. `scan_studies` now stats the shard and
+   never reads it.
+
+   Reason: a damaged directory is "not done", like an absent one. The replace path already moves
+   the old directory aside, so no extra cleanup is needed.
+
+2. Validation. `ctpa-triage ingest validate` reads the store only and takes the store lock.
+   - Defects per study: `metadata_unreadable`, `shard_missing`, `run_record_invalid`,
+     `attributes_invalid`, `voxels_unreadable`, `voxels_mismatch` (sha256 of the decoded voxels),
+     `record_invalid` and `manifest_mismatch`. Store-level defects: `manifest_missing` and
+     `manifest_unreadable`.
+   - Counts that are not defects: stale studies, quarantine records shadowed by a published study,
+     leftovers in `tmp/`, published studies outside the manifest, and unexpected entries. A
+     killed quarantine record write leaves its temporary file in `quarantine/`, and validate
+     counts it as an unexpected entry.
+   - Exit codes: 0 no defects; 1 settings invalid or no store; 2 usage; 3 at least one defect;
+     4 unexpected error; 5 lock held.
+   - Repair is manual: with no run active, delete the defective study directories, then rerun
+     `ingest run` with the same subset.
+   - An `--evict` option was rejected.
+
+   Reason: validation is the only check of `voxels_sha256`, and a damaged shard decodes without
+   an error (Consequences). `--evict` would add a destructive flag for a case that follows only
+   a power loss.
+
 ## Consequences
 
 - A chunk or codec change is a local re-encode under a new `store_spec_hash`. Only a

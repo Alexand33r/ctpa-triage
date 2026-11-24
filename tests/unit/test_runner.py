@@ -6,6 +6,7 @@ import itertools
 import json
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -555,6 +556,61 @@ def test_a_redone_study_replaces_the_old_one(store: TrainStore, server: RangeSer
     assert _run(store, server, limit=0).state_counts[StudyState.PENDING] == 3
     assert _run(store, server).state_counts[StudyState.DONE] == 3
     assert _row(store, "s0000")["spec_hash"] != old
+
+
+def test_incomplete_published_directories_are_redone(
+    train_store: TrainStoreFactory,
+    phantom_study: PhantomStudyFactory,
+    serve: Callable[[TrainStore], RangeServer],
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    store = train_store([phantom_study(seed) for seed in range(4)])
+    server = serve(store)
+    assert _run(store, server).exit_code == 0
+    layout = _layout(store)
+    run_records = {
+        sid: (layout.study_dir(sid) / "run.json").read_bytes()
+        for sid in ("s0000", "s0001", "s0002", "s0003")
+    }
+    volume = "volume.zarr"
+    layout.study_dir("s0000").joinpath(volume, "c", "0", "0", "0").unlink()
+    (layout.study_dir("s0001") / volume / "zarr.json").unlink()
+    shutil.rmtree(layout.study_dir("s0002") / volume)
+
+    caplog.set_level(logging.WARNING)
+    assert _run(store, server).exit_code == 0
+    changed = [
+        sid
+        for sid, content in run_records.items()
+        if (layout.study_dir(sid) / "run.json").read_bytes() != content
+    ]
+    assert changed == ["s0000", "s0001", "s0002"]
+    warnings = [
+        record.getMessage() for record in caplog.records if "incomplete" in record.getMessage()
+    ]
+    assert warnings == [
+        f"{sid}: incomplete published directory, will redo" for sid in ("s0000", "s0001", "s0002")
+    ]
+    for key in store.keys:
+        assert key not in caplog.text
+    _assert_matches_reference(store, server, tmp_path / "reference")
+
+
+def test_an_incomplete_directory_with_a_record_that_is_not_retried_stays_quarantined(
+    store: TrainStore, server: RangeServer
+) -> None:
+    assert _run(store, server).exit_code == 0
+    layout = _layout(store)
+    (layout.study_dir("s0001") / "volume.zarr" / "zarr.json").unlink()
+    run_record = (layout.study_dir("s0001") / "run.json").read_bytes()
+    _write_record(store, "s0001", _record_json(QuarantineReason.DICOM_PARSE, FailedStage.DECODE))
+
+    result = _run(store, server)
+    assert result.exit_code == 3
+    assert (layout.study_dir("s0001") / "run.json").read_bytes() == run_record
+    assert _row(store, "s0001")["state"] == "quarantined"
+    assert result.state_counts[StudyState.DONE] == 2
 
 
 def test_kill_before_a_quarantine_record_is_deleted_then_resume(
