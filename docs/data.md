@@ -32,6 +32,8 @@ Consequences for this project:
 - No RSPECT images appear in the public demo.
 - No preprocessed RSPECT data is published.
 - No model weights trained on RSPECT are published without written permission from RSNA.
+- QC sheets are derived images. They stay under the data directory and are never committed,
+  shared or placed in a synced folder.
 
 ### Archive layout and counts
 
@@ -153,6 +155,23 @@ range requests, including the 253,306,703 bytes for the central directory.
 
 Scope: `train/` is used. `test/` is skipped because its labels are not in the archive. Derived data
 is stored privately, outside the repository, in a format decided in ADR 0002.
+
+### Derived store
+
+Ingestion writes one directory per study under `<data_dir>/rspect/derived/store/studies/`, named
+by study id. It holds the preprocessed lung crop as a sharded Zarr v3 array of int16 HU, its
+attributes (spec hashes, spacing, mask status, `voxels_sha256`) and a run record. No raw DICOM is
+stored: the source bytes are discarded after conversion. The representation is decided in
+`docs/decisions/0002-volume-representation-and-ingestion.md`, and the store layout and the
+ingestion runner in `docs/decisions/0003-store-layout-and-ingestion-runner.md`.
+
+`store/manifest.parquet` holds one row per study with the source geometry, the crop, the QC flags,
+the spec hashes and the integrity hash. It is a rebuildable snapshot, not an authority.
+
+Two commands read the store without changing it. `ctpa-triage ingest validate` checks the studies,
+their voxel hashes and the manifest. `ctpa-triage ingest qc` writes a visual QC sheet of the
+stage-1 lung crops. Both are described in the README. Measured sizes and mask outcomes of the
+stage-1 run are not recorded here yet.
 
 ## 4. INSPECT
 
