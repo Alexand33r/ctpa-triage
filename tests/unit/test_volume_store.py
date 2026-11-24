@@ -1,5 +1,6 @@
 import importlib
 import json
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -12,9 +13,11 @@ from pydantic import JsonValue
 from ctpa_triage.store import volume_store
 from ctpa_triage.store.spec import INT16_SPEC, store_spec_hash
 from ctpa_triage.store.volume_store import (
+    SHARD_PATH,
     StoreError,
     StoreLayout,
     StudyEntry,
+    acquire_store_lock,
     clear_directory,
     configure_blosc,
     format_study_id,
@@ -663,6 +666,13 @@ def test_scan_reads_only_metadata(tmp_path: Path) -> None:
         shard.chmod(0o644)
 
 
+def test_scan_omits_a_study_whose_shard_is_missing(tmp_path: Path) -> None:
+    _write_study(tmp_path / "s0001", _volume(2))
+    _write_study(tmp_path / "s0002", _volume(2))
+    (tmp_path / "s0002" / "volume.zarr").joinpath(*SHARD_PATH).unlink()
+    assert set(scan_studies(tmp_path)) == {"s0001"}
+
+
 def test_scan_of_an_empty_directory(tmp_path: Path) -> None:
     assert scan_studies(tmp_path) == {}
 
@@ -683,3 +693,19 @@ def test_clear_directory_removes_every_child(tmp_path: Path) -> None:
     assert target.is_dir()
     assert list(target.iterdir()) == []
     assert (outside / "kept").read_text() == "x"
+
+
+# acquire_store_lock
+
+
+def test_acquire_store_lock_is_exclusive_until_closed(tmp_path: Path) -> None:
+    path = tmp_path / "LOCK"
+    held = acquire_store_lock(path)
+    assert held is not None
+    try:
+        assert acquire_store_lock(path) is None
+    finally:
+        os.close(held)
+    again = acquire_store_lock(path)
+    assert again is not None
+    os.close(again)

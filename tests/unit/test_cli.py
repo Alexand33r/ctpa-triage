@@ -1,11 +1,17 @@
+from __future__ import annotations
+
+import json
 import logging
+import os
 import time
 from collections.abc import Callable
 from logging.handlers import QueueHandler
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from typer.testing import CliRunner, Result
 
@@ -21,9 +27,13 @@ from ctpa_triage.ingest.runner import (
     default_workers,
     spawn_executor_factory,
 )
+from ctpa_triage.ingest.validate import STUDY_DEFECTS, Defect, ValidationReport
 from ctpa_triage.ingest.worker import LogQueue
 from ctpa_triage.store.spec import INT16_SPEC
-from ctpa_triage.store.volume_store import StoreLayout
+from ctpa_triage.store.volume_store import SHARD_PATH, StoreLayout, acquire_store_lock
+
+if TYPE_CHECKING:
+    from conftest import IngestedStoreFactory
 
 ARCHIVE_URL = "https://archive.invalid/rspect.zip"
 STUDY_COUNT = 600
@@ -187,6 +197,7 @@ def test_ingest_help_lists_plan_and_run() -> None:
 
     assert "plan" in result.output
     assert "run" in result.output
+    assert "validate" in result.output
 
 
 class FakeRun:
@@ -459,3 +470,254 @@ def test_run_logs_and_output_carry_neither_the_url_nor_a_study_key(
         assert "archive.invalid" not in text
         assert "study-key-4711" not in text
     assert "Store summary:" in result.stderr
+
+
+# ingest validate
+
+
+def validate_cli() -> Result:
+    return CliRunner().invoke(app, ["ingest", "validate"])
+
+
+def fake_report(
+    study_defects: dict[str, tuple[Defect, ...]] | None = None,
+    store_defects: tuple[Defect, ...] = (),
+) -> ValidationReport:
+    found = study_defects or {}
+    return ValidationReport(
+        study_defects=found,
+        store_defects=store_defects,
+        studies_checked=3,
+        current=3,
+        stale=0,
+        quarantine_records=0,
+        shadowed_records=0,
+        tmp_leftovers=0,
+        not_in_manifest=0,
+        unexpected_entries=0,
+        defect_counts={
+            defect: sum(defect in defects for defects in found.values()) for defect in STUDY_DEFECTS
+        },
+    )
+
+
+def install_validate(
+    monkeypatch: pytest.MonkeyPatch,
+    report: ValidationReport | None = None,
+    *,
+    error: Exception | None = None,
+    progress: tuple[int, int] | None = None,
+) -> None:
+    """Replace ``validate_store`` with one that reports progress, then returns or raises."""
+
+    def fake(layout: StoreLayout, **kwargs: Any) -> ValidationReport:
+        if progress is not None:
+            kwargs["progress"](*progress)
+        if error is not None:
+            raise error
+        assert report is not None
+        return report
+
+    monkeypatch.setattr("ctpa_triage.cli.validate_store", fake)
+
+
+def create_store(data_dir: Path) -> StoreLayout:
+    layout = StoreLayout.at(data_dir)
+    layout.create()
+    return layout
+
+
+def assert_lock_free(layout: StoreLayout) -> None:
+    descriptor = acquire_store_lock(layout.lock_path)
+    assert descriptor is not None
+    os.close(descriptor)
+
+
+def test_validate_a_clean_store_exits_0_with_counts_on_stdout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    ingested = ingested_store()
+    configure_valid(monkeypatch, tmp_path)
+
+    result = validate_cli()
+
+    assert result.exit_code == 0, result.output
+    assert "Studies checked: 3" in result.stdout
+    # The CLI validates against the default spec; test stores use a 32-pixel spec, so stale.
+    assert "  stale, redone by the next run: 3" in result.stdout
+    assert "Store defects: none" in result.stdout
+    assert "s000" not in result.stdout
+    assert result.stderr == ""
+    assert_lock_free(StoreLayout.at(ingested.train.data_dir))
+
+
+def _drop_last_row(path: Path) -> None:
+    table = pq.read_table(path)
+    pq.write_table(table.slice(0, table.num_rows - 1), path)
+
+
+def test_validate_counts_that_are_not_defects_exit_0(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    ingested = ingested_store()
+    configure_valid(monkeypatch, tmp_path)
+    layout = StoreLayout.at(ingested.train.data_dir)
+    (layout.quarantine_dir / "s0000.json").write_text(
+        json.dumps(
+            {"study_id": "s0000", "quarantine_reason": "zip_inflate", "failed_stage": "unzip"}
+        )
+    )
+    (layout.tmp_dir / "s0001.leftover").mkdir()
+    (layout.studies_dir / "notes.txt").write_text("x")
+    _drop_last_row(layout.manifest_path)
+
+    result = validate_cli()
+
+    assert result.exit_code == 0, result.output
+    for line in (
+        "  shadowed by a published study: 1",
+        "Leftovers in tmp/: 1",
+        "Published studies not in the manifest: 1",
+        "Unexpected entries: 1",
+    ):
+        assert line in result.stdout
+    assert "notes" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("report", "code"),
+    [
+        (fake_report(), 0),
+        (fake_report({"s0001": (Defect.SHARD_MISSING,)}), 3),
+        (fake_report(store_defects=(Defect.MANIFEST_MISSING,)), 3),
+    ],
+    ids=["clean", "study_defect", "store_defect"],
+)
+def test_validate_exit_code_follows_the_defects(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, report: ValidationReport, code: int
+) -> None:
+    create_store(configure_valid(monkeypatch, tmp_path))
+    install_validate(monkeypatch, report)
+
+    assert validate_cli().exit_code == code
+
+
+def test_validate_writes_progress_and_defects_to_stderr_and_counts_to_stdout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    create_store(configure_valid(monkeypatch, tmp_path))
+    report = fake_report(
+        {"s0001": (Defect.MANIFEST_MISMATCH, Defect.SHARD_MISSING)},
+        store_defects=(Defect.MANIFEST_UNREADABLE,),
+    )
+    install_validate(monkeypatch, report, progress=(2, 3))
+
+    result = validate_cli()
+
+    assert result.exit_code == 3
+    assert result.stderr.splitlines() == [
+        "validate: 2 of 3 studies checked",
+        "s0001: manifest_mismatch, shard_missing",
+        "store: manifest_unreadable",
+    ]
+    assert "  shard_missing: 1" in result.stdout
+    assert "Store defects: manifest_unreadable" in result.stdout
+    assert "s0001" not in result.stdout
+
+
+def test_validate_while_the_lock_is_held_exits_5(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    layout = create_store(configure_valid(monkeypatch, tmp_path))
+    install_validate(monkeypatch, error=AssertionError("validate_store must not run"))
+    descriptor = acquire_store_lock(layout.lock_path)
+    assert descriptor is not None
+    try:
+        result = validate_cli()
+    finally:
+        os.close(descriptor)
+
+    assert result.exit_code == 5
+    assert result.stderr == "Another process holds the store lock.\n"
+    assert result.stdout == ""
+
+
+@pytest.mark.parametrize("existing", [None, "root"], ids=["no_root", "no_studies"])
+def test_validate_without_a_store_exits_1_and_creates_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, existing: str | None
+) -> None:
+    layout = StoreLayout.at(configure_valid(monkeypatch, tmp_path))
+    if existing:
+        layout.root.mkdir(parents=True)
+    before = sorted(tmp_path.rglob("*"))
+
+    result = validate_cli()
+
+    assert result.exit_code == 1
+    assert result.stderr == "Store not found.\n"
+    assert sorted(tmp_path.rglob("*")) == before
+    assert not layout.studies_dir.exists()
+
+
+def test_validate_with_invalid_settings_exits_1_and_never_echoes_values(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    configure(monkeypatch, tmp_path, CTPA_ARCHIVE_URL="http://leak.invalid/token-4711")
+
+    result = validate_cli()
+
+    assert result.exit_code == 1
+    assert "Missing or invalid settings:" in result.output
+    assert "CTPA_DATA_DIR" in result.output
+    for leaked in ("leak.invalid", "token-4711"):
+        assert leaked not in result.output
+
+
+def test_validate_failure_exits_4_hides_the_message_and_releases_the_lock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    layout = create_store(configure_valid(monkeypatch, tmp_path))
+    install_validate(monkeypatch, error=RuntimeError("bad study study-key-4711"))
+
+    result = validate_cli()
+
+    assert result.exit_code == 4
+    assert result.stderr.startswith("Validation failed: RuntimeError at ")
+    assert "study-key-4711" not in result.output
+    assert result.stdout == ""
+    assert_lock_free(layout)
+
+
+def test_validate_output_carries_neither_a_study_key_nor_the_url(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    ingested = ingested_store()
+    configure_valid(monkeypatch, tmp_path)
+    layout = StoreLayout.at(ingested.train.data_dir)
+    layout.study_dir("s0001").joinpath("volume.zarr", *SHARD_PATH).unlink()
+    keys = ingested.train.keys
+    (layout.quarantine_dir / "s0002.json").write_text(
+        json.dumps({"study_id": keys[2], "quarantine_reason": "dicom_parse"})
+    )
+    table = pq.read_table(layout.manifest_path)
+    sizes = table.column("stored_bytes").to_pylist()
+    sizes[0] += 1
+    column = table.schema.get_field_index("stored_bytes")
+    table = table.set_column(column, table.schema.field(column), pa.array(sizes, pa.int64()))
+    pq.write_table(table, layout.manifest_path)
+
+    result = validate_cli()
+
+    assert result.exit_code == 3
+    assert result.stderr.splitlines() == [
+        "s0000: manifest_mismatch",
+        "s0001: manifest_mismatch, shard_missing",
+        "s0002: record_invalid",
+    ]
+    for text in (result.stdout, result.stderr):
+        for key in keys:
+            assert key not in text
+        for url in (ingested.server.url, ARCHIVE_URL, "127.0.0.1"):
+            assert url not in text
+    for study_id in ("s0000", "s0001", "s0002"):
+        assert study_id not in result.stdout

@@ -1,4 +1,5 @@
 import logging
+import os
 import sys
 import time
 from enum import StrEnum
@@ -31,10 +32,20 @@ from ctpa_triage.ingest.subset import (
     select_stage1,
     write_selection,
 )
+from ctpa_triage.ingest.validate import (
+    EXIT_CLEAN,
+    EXIT_DEFECTS,
+    EXIT_FAILED,
+    EXIT_LOCKED,
+    EXIT_NOT_FOUND,
+    count_lines,
+    defect_lines,
+    validate_store,
+)
 from ctpa_triage.ingest.worker import describe_error
 from ctpa_triage.settings import Settings, describe_validation_error
 from ctpa_triage.store.spec import INT16_SPEC, StoreSpec
-from ctpa_triage.store.volume_store import StoreLayout
+from ctpa_triage.store.volume_store import StoreLayout, acquire_store_lock
 
 logger = logging.getLogger(__name__)
 
@@ -206,3 +217,50 @@ def run_command(
             exit_code = EXIT_ABORT
     _echo_store_summary(layout)
     raise typer.Exit(code=exit_code)
+
+
+def _echo_validate_progress(checked: int, total: int) -> None:
+    typer.echo(f"validate: {checked} of {total} studies checked", err=True)
+
+
+@ingest_app.command("validate")
+def validate_command() -> None:
+    """Check the store read-only: studies, voxels, quarantine records and the manifest.
+
+    Prints one line per defective study on stderr and counts only on stdout. The exit code is 0
+    with no defects, 1 when settings are invalid or the store does not exist, 3 with at least one
+    defect, 4 on an unexpected error and 5 when another process holds the store lock.
+    """
+    try:
+        settings = Settings()
+    except ValidationError as error:
+        raise _fail("Missing or invalid settings:", *describe_validation_error(error)) from None
+
+    layout = StoreLayout.at(settings.data_dir)
+    if not layout.studies_dir.is_dir():
+        typer.echo("Store not found.", err=True)
+        raise typer.Exit(code=EXIT_NOT_FOUND)
+    # typer.Exit is a RuntimeError, so it is raised only after the broad handler below.
+    try:
+        lock = acquire_store_lock(layout.lock_path)
+        if lock is None:
+            report = None
+        else:
+            try:
+                report = validate_store(
+                    layout, clock=time.monotonic, progress=_echo_validate_progress
+                )
+            finally:
+                os.close(lock)
+    except Exception as error:
+        typer.echo(f"Validation failed: {describe_error(error)}", err=True)
+        raise typer.Exit(code=EXIT_FAILED) from None
+
+    if report is None:
+        typer.echo("Another process holds the store lock.", err=True)
+        raise typer.Exit(code=EXIT_LOCKED)
+    for line in defect_lines(report):
+        typer.echo(line, err=True)
+    for line in count_lines(report):
+        typer.echo(line)
+    raise typer.Exit(code=EXIT_DEFECTS if report.has_defects else EXIT_CLEAN)

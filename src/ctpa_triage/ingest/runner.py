@@ -5,8 +5,9 @@ circuit breaker and writes quarantine records and the manifest. Each slot is its
 one worker process, so the parent knows which study was in a pool that broke.
 
 Resume never reads ``manifest.parquet``: it scans the store. A published study whose hashes match
-the run is done; a mismatching one is redone and replaced; a quarantine record is retried as the
-retry policy allows, and a done study wins over a record.
+the run is done; a mismatching one is redone and replaced, and so is a published directory that is
+not a complete study; a quarantine record is retried as the retry policy allows, and a done study
+wins over a record.
 
 ``run_ingestion`` takes an optional parent fault hook, called with the steps of
 ``publish_study`` (``renamed``, ``parent_synced``), ``replace_study`` (``moved_aside``,
@@ -18,7 +19,6 @@ Logs identify studies by study id only and never carry the archive URL.
 
 import contextlib
 import dataclasses
-import fcntl
 import functools
 import json
 import logging
@@ -80,10 +80,12 @@ from ctpa_triage.preprocessing.spec import DEFAULT_SPEC, PreprocessSpec, spec_ha
 from ctpa_triage.store.spec import INT16_SPEC, StoreSpec, store_spec_hash
 from ctpa_triage.store.volume_store import (
     METADATA_FILENAME,
+    SHARD_PATH,
     VOLUME_DIRNAME,
     FaultHook,
     StoreError,
     StoreLayout,
+    acquire_store_lock,
     clear_directory,
     format_study_id,
     publish_study,
@@ -121,7 +123,6 @@ _BREAKER_ABORTS = frozenset(
         BreakerDecision.ABORT_SYSTEMATIC,
     }
 )
-_SHARD_PATH = ("c", "0", "0", "0")
 _ATTRIBUTE_COLUMNS = (
     "entry_count",
     "compressed_bytes",
@@ -297,7 +298,7 @@ def run_ingestion(
     """
     layout = StoreLayout.at(config.data_dir)
     layout.create()
-    lock = _acquire_lock(layout.lock_path)
+    lock = acquire_store_lock(layout.lock_path)
     if lock is None:
         logger.error("another runner holds the store lock")
         return RunResult(EXIT_STORAGE, _zero_states(), {}, 0)
@@ -322,17 +323,6 @@ def run_ingestion(
         for signum, handler in previous.items():
             signal.signal(signum, handler)
         os.close(lock)
-
-
-def _acquire_lock(path: Path) -> int | None:
-    """Return a descriptor holding an exclusive flock on ``path``, or None if it is held."""
-    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(descriptor)
-        return None
-    return descriptor
 
 
 def _free_bytes(path: Path) -> int:
@@ -511,7 +501,7 @@ def _read_json(path: Path) -> dict[str, object] | None:
     return document if isinstance(document, dict) else None
 
 
-def _load_record(path: Path) -> dict[str, object] | None:
+def load_quarantine_record(path: Path) -> dict[str, object] | None:
     """Return a quarantine record with a valid reason and stage, or None."""
     record = _read_json(path)
     if record is None:
@@ -613,9 +603,12 @@ class _Run:
                 self._delete_record(sid)
                 self.states[sid] = StudyState.DONE
                 continue
-            if entry is not None:
+            if entry is None and self.layout.study_dir(sid).exists():
+                logger.warning("%s: incomplete published directory, will redo", sid)
                 self.redo.add(sid)
-            record = _load_record(self._record_path(sid))
+            elif entry is not None:
+                self.redo.add(sid)
+            record = load_quarantine_record(self._record_path(sid))
             self.states[sid] = StudyState.PENDING if record is None else StudyState.QUARANTINED
             if record is not None and not retry_policy_allows(
                 QuarantineReason(str(record["quarantine_reason"])), self.config.retry_policy
@@ -992,7 +985,7 @@ class _Run:
                 "compressed_bytes": study.compressed_bytes,
             }
             entry = published.get(sid)
-            record = _load_record(self._record_path(sid))
+            record = load_quarantine_record(self._record_path(sid))
             if entry is not None and (entry.spec_hash, entry.store_spec_hash) == self.hashes:
                 row.update(_done_columns(self.layout.study_dir(sid)))
                 row["state"] = StudyState.DONE
@@ -1021,7 +1014,7 @@ def _done_columns(study_dir: Path) -> dict[str, object]:
         stored_rows=shape[1],
         stored_columns=shape[2],
         uncompressed_bytes=int(np.prod(shape)) * np.dtype(dtype).itemsize,
-        stored_bytes=volume.joinpath(*_SHARD_PATH).stat().st_size,
+        stored_bytes=volume.joinpath(*SHARD_PATH).stat().st_size,
     )
     columns.update(_run_columns(study_dir / RUN_RECORD_FILENAME))
     return columns
