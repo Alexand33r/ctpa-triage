@@ -328,3 +328,11 @@ INSPECT image is written to disk.
 - Huang S-C, et al. INSPECT: A Multimodal Dataset for Pulmonary Embolism Diagnosis and Prognosis.
   NeurIPS Datasets and Benchmarks, 2023. arXiv:2311.10798
 - INSPECT dataset. doi:10.71718/aqrb-et67
+
+### Acknowledgement
+
+This research used data provided by the Stanford Center for Artificial Intelligence in Medicine and
+Imaging (AIMI). AIMI curated a publicly available imaging data repository containing clinical
+imaging and data from Stanford Health Care, the Stanford Children's Hospital, the University
+Healthcare Alliance and Packard Children's Health Alliance clinics provisioned for research use by
+the Stanford Medicine Research Data Repository (STARR).
