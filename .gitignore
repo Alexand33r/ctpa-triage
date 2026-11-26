@@ -42,3 +42,8 @@ mlartifacts/
 *.npy
 *.npz
 *.tsv
+*.parquet
+*.zarr/
+*.zip
+*.csv
+*.html

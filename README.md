@@ -153,3 +153,9 @@ Run this once with the stage-1 run, and record the outcome in the ADR 0002 adden
 4. Rerun the same command to completion. Check that earlier studies were skipped and that the exit code is 0 or 3.
 5. Repeat steps 1 to 4 once with a single Ctrl-C instead of `kill -9`, and once with Wi-Fi off for 2 minutes.
 6. Run `ctpa-triage ingest validate` over the store and record the outcome in the ADR 0002 addendum.
+
+## Acknowledgements
+
+This research used data provided by the Stanford Center for Artificial Intelligence in Medicine and Imaging (AIMI). AIMI curated a publicly available imaging data repository containing clinical imaging and data from Stanford Health Care, the Stanford Children's Hospital, the University Healthcare Alliance and Packard Children's Health Alliance clinics provisioned for research use by the Stanford Medicine Research Data Repository (STARR).
+
+RSPECT is used under the RSNA MIRA non-commercial license; see `docs/data.md`.
