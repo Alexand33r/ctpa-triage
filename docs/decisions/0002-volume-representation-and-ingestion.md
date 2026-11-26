@@ -178,3 +178,64 @@ Constraints:
 - If the dtype rule selects uint8, the window is fixed at ingestion and the lung range is lost.
 - Training compute is undecided and deferred to the M4 ADR.
 - The RSPECT slice-thickness limitation in `docs/data.md` is closed by the manifest in M2.
+
+## Addendum: stage 1 (2026-11-26)
+
+Corrections to decisions 2, 5 and the mask rule are recorded in ADR 0003 ("Amendments to
+ADR 0002", "Amendments from stage 1") and are not repeated here.
+
+1. Dtype. Stage 1 under preprocessing spec v2 stored 4,385,385,210 bytes for 196 done studies.
+   The projection for 7,279 studies is 162,863,361,957 bytes (about 163 GB), under the 200 GB
+   threshold of decision 5, so the full run stores int16.
+
+2. Spec v2. Decision 3 calls for a fallback on an implausible mask, and spec v1 had no numeric
+   rule for it. Spec v2 sets `mask_status` to `implausible_volume` for a lung volume outside 500
+   to 10,000 ml, which takes the fallback crop. This changes the spec hash, so all stage-1 studies
+   were rebuilt.
+
+   Reason: under v1, s2304 (27.7 ml, marked `ok`) had a failed crop. Under v2 it takes the
+   fallback and passes QC (verdict A: both lungs complete). s0923 (1.6 ml) and s6924 (12,969 ml)
+   are also `implausible_volume`, with acceptable crops.
+
+3. Mask outcomes under spec v2, for the 196 done studies:
+
+   | Label group | `ok` | `narrow` | `implausible_volume` |
+   |---|---|---|---|
+   | negative | 53 | 2 | 2 |
+   | indeterminate | 28 | 0 | 1 |
+   | positive_non_critical | 48 | 2 | 0 |
+   | critical | 59 | 1 | 0 |
+   | total | 188 | 5 | 3 |
+
+   No study is `no_component` or `short_extent`. All 5 `narrow` fallback crops are correct. Three
+   of them (s1531, s6207, s6455) are diseased lungs. This supports the reason given in decision 3,
+   which was stated as unmeasured.
+
+4. Slice geometry quarantine. 4 of 200 studies are quarantined as `slice_geometry`. In-plane
+   `PixelSpacing` differs between slices of one series by 0.213 mm (s0580), 0.234 mm (s1437),
+   0.066 mm (s2236) and 0.156 mm (s5557), against a tolerance of 0.0001 mm. The tolerance and the
+   quarantine are kept. The expected cost is about 2%, about 146 of 7,279 studies. This is
+   revisited if the full-run quarantine rate exceeds 3% or is skewed across label groups.
+
+   Reason: the differences are 66 to 234 times the roughly 0.001 mm that rounding could explain,
+   so the slices have a different field of view. Accepting them would silently mix geometries in
+   one array.
+
+5. Slice thickness. s3509 has slices of about 2.65 mm, against 1.25 mm in all 12 studies measured
+   in Context. The distribution is measured from the manifest after the full run, as stated in
+   Consequences.
+
+6. Resume tests. The manual procedure of ADR 0003 was run on stage 1 under spec v1:
+
+   - `kill -9` of the parent.
+   - A single Ctrl-C: exit 130.
+   - A double Ctrl-C: exit 130, no hang.
+   - Wi-Fi off for 2 minutes: the run paused and resumed, with no abort.
+
+   Validate after the run reported 0 defects. Validate after the v2 rebuild reported 196 current
+   studies, 0 defects and manifest `ok`.
+
+7. Throughput. The measured aggregate was about 13 MB/s on the home connection and 0.5 MB/s on a
+   congested one. The v2 rebuild of 200 studies took about 29 minutes. The full-run estimate is
+   about 10.5 h on the home connection, against the 12 h assumed in decision 6. The full run is
+   done on the home connection only.
