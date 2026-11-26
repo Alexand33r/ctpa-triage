@@ -1,4 +1,4 @@
-"""Preprocessing spec v1: turn a sorted int16 HU volume into the stored model input.
+"""Preprocessing spec v2: turn a sorted int16 HU volume into the stored model input.
 
 This module is shared by ingestion and inference, so a single implementation defines the model
 input (ADR 0002). It assumes an axial acquisition: axis 0 is the slice axis and every slice is a

@@ -8,10 +8,10 @@ import pytest
 
 from ctpa_triage.preprocessing.spec import DEFAULT_SPEC, PreprocessSpec, spec_hash
 
-DEFAULT_HASH = "c54e9382178e151b77f6031baed5bd1690aff7ea1c59448b61a96962c48828c1"
+DEFAULT_HASH = "971630b920f2c5b8cfd3211259f773ff3df60853a3e52a82c25ed1c17f29f911"
 
 CHANGED_VALUES: dict[str, Any] = {
-    "version": "v2",
+    "version": "v3",
     "hu_min": -1100,
     "hu_max": 1000,
     "fill_hu": -1000,
@@ -26,18 +26,20 @@ CHANGED_VALUES: dict[str, Any] = {
     "min_lung_extent_z_mm": 50.0,
     "output_size": 256,
     "interpolation_order": 3,
+    "min_lung_volume_ml": 400.0,
+    "max_lung_volume_ml": 9000.0,
 }
 
 
 def test_default_spec_hash_is_pinned() -> None:
-    """The digest of spec v1. A change here changes every stored array's provenance and needs a
+    """The digest of spec v2. A change here changes every stored array's provenance and needs a
     conscious version decision, not a refreshed literal."""
     assert spec_hash(DEFAULT_SPEC) == DEFAULT_HASH
 
 
 def test_default_spec_values() -> None:
     assert dataclasses.asdict(DEFAULT_SPEC) == {
-        "version": "v1",
+        "version": "v2",
         "hu_min": -1024,
         "hu_max": 1023,
         "fill_hu": -1024,
@@ -52,6 +54,8 @@ def test_default_spec_values() -> None:
         "min_lung_extent_z_mm": 60.0,
         "output_size": 384,
         "interpolation_order": 1,
+        "min_lung_volume_ml": 500.0,
+        "max_lung_volume_ml": 10000.0,
     }
 
 
@@ -101,6 +105,12 @@ def test_spec_is_frozen() -> None:
         ({"margin_z_mm": math.nan}, "margin_z_mm"),
         ({"min_lung_width_mm": -1.0}, "min_lung_width_mm"),
         ({"min_lung_extent_z_mm": -1.0}, "min_lung_extent_z_mm"),
+        ({"min_lung_volume_ml": 0.0}, "min_lung_volume_ml.*max_lung_volume_ml"),
+        ({"min_lung_volume_ml": -1.0}, "min_lung_volume_ml.*max_lung_volume_ml"),
+        ({"min_lung_volume_ml": math.nan}, "min_lung_volume_ml.*max_lung_volume_ml"),
+        ({"min_lung_volume_ml": 10000.0}, "min_lung_volume_ml.*max_lung_volume_ml"),
+        ({"max_lung_volume_ml": 499.0}, "min_lung_volume_ml.*max_lung_volume_ml"),
+        ({"max_lung_volume_ml": math.nan}, "min_lung_volume_ml.*max_lung_volume_ml"),
     ],
 )
 def test_invalid_values_raise_naming_the_field(changes: dict[str, Any], field_name: str) -> None:

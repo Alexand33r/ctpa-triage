@@ -263,8 +263,12 @@ def _check_consistent(slices: list[_Slice]) -> None:
             raise InconsistentSliceGeometryError(
                 f"entry {position}: ImageOrientationPatient differs"
             )
-        if not np.allclose(record.spacing, first.spacing, rtol=0, atol=PIXEL_SPACING_ATOL_MM):
-            raise InconsistentSliceGeometryError(f"entry {position}: PixelSpacing differs")
+        difference = float(np.max(np.abs(np.subtract(record.spacing, first.spacing))))
+        if difference > PIXEL_SPACING_ATOL_MM:
+            raise InconsistentSliceGeometryError(
+                f"entry {position}: PixelSpacing differs by {difference:.6f} mm "
+                f"(tolerance {PIXEL_SPACING_ATOL_MM} mm)"
+            )
         if record.bits_stored != first.bits_stored:
             raise InconsistentSliceGeometryError(f"entry {position}: BitsStored differs")
         if record.pixel_representation != first.pixel_representation:

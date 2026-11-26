@@ -35,6 +35,7 @@ MASK_STATUS_ORDER = (
     MaskStatus.NO_COMPONENT,
     MaskStatus.NARROW,
     MaskStatus.SHORT_EXTENT,
+    MaskStatus.IMPLAUSIBLE_VOLUME,
     MaskStatus.OK,
 )
 

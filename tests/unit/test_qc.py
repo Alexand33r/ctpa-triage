@@ -252,6 +252,30 @@ def test_sections_are_ordered_and_captions_carry_the_manifest_values(
     assert report.studies_rendered == 4
 
 
+def test_implausible_volume_sections_come_before_ok(
+    tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    layout = _layout(ingested_store())
+    _edit_manifest(
+        layout,
+        {
+            "s0000": {"mask_status": "ok", "group": "negative"},
+            "s0001": {"mask_status": "implausible_volume", "group": "negative"},
+            "s0002": {"mask_status": "short_extent", "group": "negative"},
+        },
+    )
+    out_dir = _out(tmp_path)
+
+    build_qc_sheet(layout, out_dir)
+
+    page = (out_dir / "index.html").read_text(encoding="utf-8")
+    assert re.findall(r"<h2>([^<]*)</h2>", page) == [
+        "short_extent, negative (1)",
+        "implausible_volume, negative (1)",
+        "ok, negative (1)",
+    ]
+
+
 def test_only_done_stage1_studies_are_selected(
     tmp_path: Path, ingested_store: IngestedStoreFactory
 ) -> None:

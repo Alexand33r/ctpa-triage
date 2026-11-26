@@ -454,6 +454,25 @@ def test_slices_that_disagree_are_rejected(
     assert_rejected(as_entries(slices), InconsistentSliceGeometryError, f"entry 1: {match}")
 
 
+@pytest.mark.parametrize(
+    ("spacing", "difference"),
+    [((0.7, 0.7002), "0.000200"), ((0.6995, 0.7002), "0.000500")],
+    ids=["one_component", "largest_of_both"],
+)
+def test_a_pixel_spacing_difference_is_reported_with_the_tolerance(
+    dicom_slice: SliceFactory, spacing: tuple[float, float], difference: str
+) -> None:
+    slices = stack(dicom_slice)
+    slices[1] = dicom_slice(signed_pixels(1), position=1.25, pixel_spacing=spacing)
+
+    with pytest.raises(InconsistentSliceGeometryError) as caught:
+        build_volume(as_entries(slices))
+
+    assert str(caught.value) == (
+        f"entry 1: PixelSpacing differs by {difference} mm (tolerance 0.0001 mm)"
+    )
+
+
 def test_duplicate_positions_are_rejected(dicom_slice: SliceFactory) -> None:
     slices = [dicom_slice(signed_pixels(i), position=z) for i, z in enumerate((0.0, 0.0005, 2.0))]
 

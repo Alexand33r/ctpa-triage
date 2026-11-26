@@ -229,7 +229,8 @@ def _echo_validate_progress(checked: int, total: int) -> None:
 def validate_command() -> None:
     """Check the store read-only: studies, voxels, quarantine records and the manifest.
 
-    Prints one line per defective study on stderr and counts only on stdout. The exit code is 0
+    Prints one line per defective study on stderr and counts only on stdout. Manifest findings are
+    counts, not defects, because the next run rebuilds the manifest. The exit code is 0
     with no defects, 1 when settings are invalid or the store does not exist, 3 with at least one
     defect, 4 on an unexpected error and 5 when another process holds the store lock.
     """

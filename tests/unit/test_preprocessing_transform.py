@@ -232,18 +232,22 @@ def test_anisotropic_pixels_give_per_axis_output_spacing(ct_phantom: PhantomFact
 
 
 @pytest.mark.parametrize(
-    ("options", "status"),
+    ("options", "max_lung_volume_ml", "status"),
     [
-        ({"lungs": (), "trachea": False, "bowel": False}, MaskStatus.NO_COMPONENT),
-        ({"lungs": ("right",)}, MaskStatus.NARROW),
-        ({"lung_z": (10, 20)}, MaskStatus.SHORT_EXTENT),
+        ({"lungs": (), "trachea": False, "bowel": False}, 10000.0, MaskStatus.NO_COMPONENT),
+        ({"lungs": ("right",)}, 10000.0, MaskStatus.NARROW),
+        ({"lung_z": (10, 20)}, 10000.0, MaskStatus.SHORT_EXTENT),
+        ({}, 1000.0, MaskStatus.IMPLAUSIBLE_VOLUME),
     ],
 )
 def test_mask_failure_falls_back_to_the_centred_full_frame(
-    ct_phantom: PhantomFactory, options: dict[str, Any], status: MaskStatus
+    ct_phantom: PhantomFactory,
+    options: dict[str, Any],
+    max_lung_volume_ml: float,
+    status: MaskStatus,
 ) -> None:
     phantom = ct_phantom(shape=(40, 100, 128), **options)
-    result = _run(phantom)
+    result = _run(phantom, dataclasses.replace(DEFAULT_SPEC, max_lung_volume_ml=max_lung_volume_ml))
     assert result.status is status
     assert (result.crop_z_start, result.crop_z_stop) == (0, 40)
     assert result.crop_side_px == 128
