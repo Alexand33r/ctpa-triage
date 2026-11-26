@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
@@ -30,7 +31,12 @@ from ctpa_triage.ingest.runner import (
     default_workers,
     spawn_executor_factory,
 )
-from ctpa_triage.ingest.validate import STUDY_DEFECTS, Defect, ValidationReport
+from ctpa_triage.ingest.validate import (
+    Defect,
+    ManifestState,
+    ValidationReport,
+    validate_store,
+)
 from ctpa_triage.ingest.worker import LogQueue
 from ctpa_triage.store.spec import INT16_SPEC
 from ctpa_triage.store.volume_store import SHARD_PATH, StoreLayout, acquire_store_lock
@@ -484,12 +490,10 @@ def validate_cli() -> Result:
 
 def fake_report(
     study_defects: dict[str, tuple[Defect, ...]] | None = None,
-    store_defects: tuple[Defect, ...] = (),
 ) -> ValidationReport:
     found = study_defects or {}
     return ValidationReport(
         study_defects=found,
-        store_defects=store_defects,
         studies_checked=3,
         current=3,
         stale=0,
@@ -497,9 +501,11 @@ def fake_report(
         shadowed_records=0,
         tmp_leftovers=0,
         not_in_manifest=0,
+        manifest_state=ManifestState.OK,
+        manifest_out_of_date=0,
         unexpected_entries=0,
         defect_counts={
-            defect: sum(defect in defects for defects in found.values()) for defect in STUDY_DEFECTS
+            defect: sum(defect in defects for defects in found.values()) for defect in Defect
         },
     )
 
@@ -548,7 +554,7 @@ def test_validate_a_clean_store_exits_0_with_counts_on_stdout(
     assert "Studies checked: 3" in result.stdout
     # The CLI validates against the default spec; test stores use a 32-pixel spec, so stale.
     assert "  stale, redone by the next run: 3" in result.stdout
-    assert "Store defects: none" in result.stdout
+    assert "Manifest: ok" in result.stdout
     assert "s000" not in result.stdout
     assert result.stderr == ""
     assert_lock_free(StoreLayout.at(ingested.train.data_dir))
@@ -587,14 +593,46 @@ def test_validate_counts_that_are_not_defects_exit_0(
     assert "notes" not in result.output
 
 
+def _mark_all_pending(path: Path) -> None:
+    table = pq.read_table(path)
+    rows = table.to_pylist()
+    for row in rows:
+        row.update(
+            state="pending",
+            spec_hash=None,
+            store_spec_hash=None,
+            voxels_sha256=None,
+            completed_at=None,
+        )
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
+
+
+def test_validate_a_manifest_left_pending_by_a_kill_exits_0(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    ingested = ingested_store()
+    configure_valid(monkeypatch, tmp_path)
+    _mark_all_pending(StoreLayout.at(ingested.train.data_dir).manifest_path)
+    # The CLI checks the default spec, and pending rows count only for current studies.
+    monkeypatch.setattr(
+        "ctpa_triage.cli.validate_store",
+        functools.partial(validate_store, preprocess_spec=ingested.spec),
+    )
+
+    result = validate_cli()
+
+    assert result.exit_code == 0, result.output
+    assert "  current: 3" in result.stdout
+    assert "Studies the manifest is out of date for, rebuilt by the next run: 3" in result.stdout
+
+
 @pytest.mark.parametrize(
     ("report", "code"),
     [
         (fake_report(), 0),
         (fake_report({"s0001": (Defect.SHARD_MISSING,)}), 3),
-        (fake_report(store_defects=(Defect.MANIFEST_MISSING,)), 3),
     ],
-    ids=["clean", "study_defect", "store_defect"],
+    ids=["clean", "study_defect"],
 )
 def test_validate_exit_code_follows_the_defects(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, report: ValidationReport, code: int
@@ -609,10 +647,7 @@ def test_validate_writes_progress_and_defects_to_stderr_and_counts_to_stdout(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     create_store(configure_valid(monkeypatch, tmp_path))
-    report = fake_report(
-        {"s0001": (Defect.MANIFEST_MISMATCH, Defect.SHARD_MISSING)},
-        store_defects=(Defect.MANIFEST_UNREADABLE,),
-    )
+    report = fake_report({"s0001": (Defect.RUN_RECORD_INVALID, Defect.SHARD_MISSING)})
     install_validate(monkeypatch, report, progress=(2, 3))
 
     result = validate_cli()
@@ -620,11 +655,9 @@ def test_validate_writes_progress_and_defects_to_stderr_and_counts_to_stdout(
     assert result.exit_code == 3
     assert result.stderr.splitlines() == [
         "validate: 2 of 3 studies checked",
-        "s0001: manifest_mismatch, shard_missing",
-        "store: manifest_unreadable",
+        "s0001: run_record_invalid, shard_missing",
     ]
     assert "  shard_missing: 1" in result.stdout
-    assert "Store defects: manifest_unreadable" in result.stdout
     assert "s0001" not in result.stdout
 
 
@@ -713,10 +746,10 @@ def test_validate_output_carries_neither_a_study_key_nor_the_url(
 
     assert result.exit_code == 3
     assert result.stderr.splitlines() == [
-        "s0000: manifest_mismatch",
-        "s0001: manifest_mismatch, shard_missing",
+        "s0001: shard_missing",
         "s0002: record_invalid",
     ]
+    assert "out of date for, rebuilt by the next run: 2" in result.stdout
     for text in (result.stdout, result.stderr):
         for key in keys:
             assert key not in text

@@ -72,7 +72,7 @@ It checks:
 
 - Every directory under `store/studies/`. `zarr.json` must parse and carry the spec hashes, and the shard file must exist. `run.json` must be a JSON object. The attributes must agree with the directory name, the store spec, the mask status, and the stored shape and dtype. The voxels must decode, and their sha256 must equal `voxels_sha256`. This last check is the only one that finds a shard damaged by a power loss.
 - Every quarantine record under `store/quarantine/`.
-- `store/manifest.parquet` against the studies on disk.
+- `store/manifest.parquet` against the studies on disk. Its findings are reported on stdout and are never defects, because the manifest is a snapshot that every run rebuilds at its start and exit. After a kill it is legitimately out of date.
 
 Defects:
 
@@ -85,18 +85,18 @@ Defects:
 | `voxels_unreadable` | The voxels do not decode. |
 | `voxels_mismatch` | The voxels decode, but their sha256 differs from `voxels_sha256`. |
 | `record_invalid` | A quarantine record is unreadable or names another study. |
-| `manifest_mismatch` | A done manifest row disagrees with the study on disk, or a current study's row is not done. |
-| `manifest_missing`, `manifest_unreadable` | Store-level: the manifest is missing while studies exist, or cannot be read with the expected schema. |
 
 These findings are counted but are not defects, and they keep exit code 0:
 
 - stale studies, made with another spec and redone by the next run;
 - quarantine records shadowed by a published study, deleted by the next run;
 - leftovers in `store/tmp/`, wiped by the next run;
+- the manifest state, `ok`, `missing` or `unreadable` (it cannot be read with the expected schema), rebuilt by the next run;
+- studies the manifest is out of date for: a done row disagrees with the study on disk, or the row of a current study without defects is not done. The next run rebuilds the manifest. The count is 0 unless the state is `ok`;
 - published studies outside the manifest, which lie outside the last run's subset;
 - unexpected entries, which are counted but never named.
 
-stderr gets one progress line every 30 seconds, `validate: N of M studies checked`. Then it gets one line per defective study, `<study_id>: <defect>, <defect>`, and one line per store-level defect, `store: <defect>`. stdout holds counts only, with no study ids or study keys, so it can be redirected into a report file.
+stderr gets one progress line every 30 seconds, `validate: N of M studies checked`. Then it gets one line per defective study, `<study_id>: <defect>, <defect>`. stdout holds counts only, with no study ids or study keys, so it can be redirected into a report file.
 
 Exit codes:
 
@@ -117,7 +117,7 @@ ctpa-triage ingest qc
 
 The command writes a static HTML sheet of the stage-1 lung crops to `<data_dir>/rspect/derived/qc/stage1-<UTC timestamp>/`, and prints that path relative to the data directory. It has no options. It reads the store only, takes the store lock, and fails if the output directory already exists.
 
-The sheet covers every study that is done and in stage 1. Each study gets one tile, `tiles/<study_id>.png`: the axial, coronal and sagittal views through the middle of the stored volume in the lung window (level -600 HU, width 1500 HU), side by side. The side views are resampled along z to the physical aspect ratio, with superior at the top. `index.html` groups the studies by mask status (`no_component`, `narrow`, `short_extent`, `ok`) and then by label group, and shows study id, group, mask status, stored slices, lung volume (ml) and lung z-extent (mm) under each tile. The header shows the generation time (UTC), the spec hash and the store spec hash. Open it in a browser. Look at the non-`ok` sections first.
+The sheet covers every study that is done and in stage 1. Each study gets one tile, `tiles/<study_id>.png`: the axial, coronal and sagittal views through the middle of the stored volume in the lung window (level -600 HU, width 1500 HU), side by side. The side views are resampled along z to the physical aspect ratio, with superior at the top. `index.html` groups the studies by mask status (`no_component`, `narrow`, `short_extent`, `implausible_volume`, `ok`) and then by label group, and shows study id, group, mask status, stored slices, lung volume (ml) and lung z-extent (mm) under each tile. The header shows the generation time (UTC), the spec hash and the store spec hash. Open it in a browser. Look at the non-`ok` sections first.
 
 A study whose volume cannot be read gets a placeholder instead of a tile. stdout has the counts per section. stderr has one line per unreadable study, `<study_id>: unreadable`.
 

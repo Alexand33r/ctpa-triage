@@ -1,4 +1,4 @@
-"""Lung and body masks for preprocessing spec v1.
+"""Lung and body masks for preprocessing spec v2.
 
 Both masks are computed on the in-plane decimated grid ``voxels[:, ::d, ::d]`` of the unclipped
 input, with ``d = spec.mask_decimation``. Clipping to the spec's HU range cannot change either
@@ -25,6 +25,7 @@ class MaskStatus(StrEnum):
     NO_COMPONENT = "no_component"
     NARROW = "narrow"
     SHORT_EXTENT = "short_extent"
+    IMPLAUSIBLE_VOLUME = "implausible_volume"
 
 
 @dataclass(frozen=True)
@@ -89,7 +90,8 @@ def lung_mask(
 
     The status is ``no_component`` without a kept label, else ``short_extent`` if the z-range is
     shorter than ``min_lung_extent_z_mm``, else ``narrow`` if the box is narrower than
-    ``min_lung_width_mm``, else ``ok``.
+    ``min_lung_width_mm``, else ``implausible_volume`` if the mask volume is below
+    ``min_lung_volume_ml`` or above ``max_lung_volume_ml``, else ``ok``.
     """
     decimation = spec.mask_decimation
     air = voxels[:, ::decimation, ::decimation] < spec.air_threshold_hu
@@ -125,6 +127,8 @@ def lung_mask(
         status = MaskStatus.SHORT_EXTENT
     elif width_mm < spec.min_lung_width_mm:
         status = MaskStatus.NARROW
+    elif not spec.min_lung_volume_ml <= volume_ml <= spec.max_lung_volume_ml:
+        status = MaskStatus.IMPLAUSIBLE_VOLUME
     else:
         status = MaskStatus.OK
     return LungMask(status, mask, box, volume_ml, width_mm, extent_z_mm)

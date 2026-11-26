@@ -108,7 +108,7 @@ What was not verified is listed under "Unverified assumptions to confirm during 
    | Labels | `group` string, `negative_exam_for_pe`, `indeterminate`, `rv_lv_ratio_gte_1`, `central_pe` bool, `size_tercile` int8, `in_stage1` bool |
    | Source | `entry_count` int32, `compressed_bytes` int64, `fetched_bytes` int64, `crc_verified_entries` int32 |
    | Geometry | `source_slice_count`, `source_rows`, `source_columns` int32; `source_row_spacing_mm`, `source_column_spacing_mm`, `slice_thickness_mm`, `z_spacing_median_mm`, `z_spacing_min_mm`, `z_spacing_max_mm`, `kvp` float64; `image_orientation` list of 6 float64; `convolution_kernel` string; `bits_stored`, `pixel_representation` int8; `transfer_syntax_uid`, `transfer_syntax_name` string |
-   | Crop and QC | `mask_status` string (`ok`, `no_component`, `narrow`, `short_extent`), `is_fallback` bool, `crop_z_start`, `crop_z_stop`, `crop_y_start`, `crop_x_start`, `crop_side_px` int32, `output_row_spacing_mm`, `output_column_spacing_mm`, `output_z_spacing_mm`, `lung_volume_ml`, `lung_width_mm`, `lung_extent_z_mm` float64 |
+   | Crop and QC | `mask_status` string (`ok`, `no_component`, `narrow`, `short_extent`, `implausible_volume`), `is_fallback` bool, `crop_z_start`, `crop_z_stop`, `crop_y_start`, `crop_x_start`, `crop_side_px` int32, `output_row_spacing_mm`, `output_column_spacing_mm`, `output_z_spacing_mm`, `lung_volume_ml`, `lung_width_mm`, `lung_extent_z_mm` float64 |
    | Specs | `spec_hash`, `store_spec_hash`, `store_dtype` string, `chunk_slices` int16 |
    | Shape and size | `stored_slices`, `stored_rows`, `stored_columns` int32, `uncompressed_bytes`, `stored_bytes` int64 |
    | Integrity | `voxels_sha256` string: sha256 of the stored-dtype array as C-order little-endian bytes |
@@ -403,6 +403,22 @@ applies, because decision 7 has no semaphore.
    Reason: validation is the only check of `voxels_sha256`, and a damaged shard decodes without
    an error (Consequences). `--evict` would add a destructive flag for a case that follows only
    a power loss.
+
+## Amendments from stage 1
+
+1. Mask status. `mask_status` gains `implausible_volume` (lung volume outside 500 to 10,000 ml),
+   which triggers the fallback crop.
+
+   Reason: stage-1 QC found masks of 1.6 ml, 27.7 ml and 12,969 ml marked `ok`, one of which
+   cropped away most of the lungs.
+
+2. Validation. `ctpa-triage ingest validate` reports manifest findings as counts, not defects: the
+   manifest state (`ok`, `missing` or `unreadable`) and the number of studies the manifest is out
+   of date for. `manifest_mismatch`, `manifest_missing`, `manifest_unreadable` and the
+   store-level defects are removed.
+
+   Reason: the manifest is a snapshot that a kill leaves out of date, and the next run rebuilds it
+   (decision 3).
 
 ## Consequences
 

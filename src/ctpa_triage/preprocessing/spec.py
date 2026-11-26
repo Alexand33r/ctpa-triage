@@ -23,7 +23,7 @@ class PreprocessSpec:
     the stage-1 visual QC, and any change must change the hash returned by ``spec_hash``.
     """
 
-    version: str = "v1"
+    version: str = "v2"
     hu_min: int = -1024
     hu_max: int = 1023
     fill_hu: int = -1024
@@ -38,6 +38,8 @@ class PreprocessSpec:
     min_lung_extent_z_mm: float = 60.0
     output_size: int = 384
     interpolation_order: int = 1
+    min_lung_volume_ml: float = 500.0
+    max_lung_volume_ml: float = 10000.0
 
     def __post_init__(self) -> None:
         """Reject inconsistent values with a ValueError that names the field."""
@@ -66,6 +68,11 @@ class PreprocessSpec:
             value = getattr(self, name)
             if not value >= 0:
                 raise ValueError(f"{name} must be non-negative, got {value}")
+        if not 0 < self.min_lung_volume_ml < self.max_lung_volume_ml:
+            raise ValueError(
+                f"min_lung_volume_ml ({self.min_lung_volume_ml}) and max_lung_volume_ml "
+                f"({self.max_lung_volume_ml}) must satisfy 0 < min < max"
+            )
 
 
 def spec_hash(spec: PreprocessSpec) -> str:
@@ -79,4 +86,4 @@ def spec_hash(spec: PreprocessSpec) -> str:
 
 
 DEFAULT_SPEC = PreprocessSpec()
-"""Spec v1. Provisional until the stage-1 visual QC; any change must change its hash."""
+"""Spec v2. Provisional until the stage-1 visual QC; any change must change its hash."""

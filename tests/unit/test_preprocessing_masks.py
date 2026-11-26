@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
@@ -31,7 +31,13 @@ def _box(result: LungMask) -> LungBox:
 
 
 def test_mask_status_values() -> None:
-    assert [s.value for s in MaskStatus] == ["ok", "no_component", "narrow", "short_extent"]
+    assert [s.value for s in MaskStatus] == [
+        "ok",
+        "no_component",
+        "narrow",
+        "short_extent",
+        "implausible_volume",
+    ]
 
 
 def test_normal_phantom_matches_ground_truth(ct_phantom: PhantomFactory) -> None:
@@ -120,6 +126,83 @@ def test_short_lung_extent(ct_phantom: PhantomFactory) -> None:
 def test_short_extent_takes_precedence_over_narrow(ct_phantom: PhantomFactory) -> None:
     result = _mask(ct_phantom(lung_z=(10, 20), lungs=["left"]))
     assert result.status is MaskStatus.SHORT_EXTENT
+
+
+@pytest.mark.parametrize("too_large", [False, True], ids=["too_small", "too_large"])
+def test_an_implausible_lung_volume(too_large: bool) -> None:
+    """A block of air inside tissue, wide and long enough to pass the other checks. At 2.8 x 2.8 x
+    5 mm per voxel, 80 x 2 x 12 voxels are 75 ml and 100 x 100 x 40 voxels are 15,680 ml."""
+    voxels = np.full((42, 128, 128), 40, dtype=np.int16)
+    if too_large:
+        voxels[1:41, 14:114, 14:114] = -800
+    else:
+        voxels[1:13, 60:62, 24:104] = -800
+
+    result = lung_mask(
+        voxels,
+        row_spacing_mm=2.8,
+        column_spacing_mm=2.8,
+        z_spacing_mm=5.0,
+    )
+
+    assert result.status is MaskStatus.IMPLAUSIBLE_VOLUME
+    assert result.box is not None
+    assert result.mask is not None
+    assert result.lung_volume_ml is not None
+    if too_large:
+        assert result.lung_volume_ml > DEFAULT_SPEC.max_lung_volume_ml
+    else:
+        assert result.lung_volume_ml < DEFAULT_SPEC.min_lung_volume_ml
+
+
+@pytest.mark.parametrize(
+    ("bound", "offset", "status"),
+    [
+        ("min_lung_volume_ml", 0.0, MaskStatus.OK),
+        ("min_lung_volume_ml", 0.001, MaskStatus.IMPLAUSIBLE_VOLUME),
+        ("max_lung_volume_ml", 0.0, MaskStatus.OK),
+        ("max_lung_volume_ml", -0.001, MaskStatus.IMPLAUSIBLE_VOLUME),
+    ],
+    ids=["at_min", "below_min", "at_max", "above_max"],
+)
+def test_the_volume_bounds_are_inclusive(
+    ct_phantom: PhantomFactory, bound: str, offset: float, status: MaskStatus
+) -> None:
+    phantom = ct_phantom()
+    volume = _mask(phantom).lung_volume_ml
+    assert volume is not None
+    changes: dict[str, Any] = {bound: volume + offset}
+
+    result = lung_mask(
+        phantom.voxels,
+        row_spacing_mm=phantom.row_spacing_mm,
+        column_spacing_mm=phantom.column_spacing_mm,
+        z_spacing_mm=phantom.z_spacing_mm,
+        spec=dataclasses.replace(DEFAULT_SPEC, **changes),
+    )
+
+    assert result.status is status
+
+
+@pytest.mark.parametrize(
+    ("options", "status"),
+    [
+        ({"lung_z": (10, 20)}, MaskStatus.SHORT_EXTENT),
+        ({"lungs": ("right",)}, MaskStatus.NARROW),
+    ],
+)
+def test_the_geometry_checks_take_precedence_over_the_volume(
+    ct_phantom: PhantomFactory, options: dict[str, Any], status: MaskStatus
+) -> None:
+    phantom = ct_phantom(**options)
+    result = lung_mask(
+        phantom.voxels,
+        row_spacing_mm=phantom.row_spacing_mm,
+        column_spacing_mm=phantom.column_spacing_mm,
+        z_spacing_mm=phantom.z_spacing_mm,
+        spec=dataclasses.replace(DEFAULT_SPEC, min_lung_volume_ml=9000.0),
+    )
+    assert result.status is status
 
 
 def test_box_covers_whole_decimated_cells(ct_phantom: PhantomFactory) -> None:

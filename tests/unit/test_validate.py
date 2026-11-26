@@ -12,8 +12,8 @@ import pyarrow.parquet as pq
 import pytest
 
 from ctpa_triage.ingest.validate import (
-    STUDY_DEFECTS,
     Defect,
+    ManifestState,
     ValidationReport,
     count_lines,
     defect_lines,
@@ -108,8 +108,7 @@ def _flip_shard_byte(ingested: IngestedStore, *, decodes: bool) -> None:
 
 def _assert_only(report: ValidationReport, study_id: str, *defects: Defect) -> None:
     assert report.study_defects == {study_id: tuple(sorted(defects))}
-    assert report.store_defects == ()
-    for defect in STUDY_DEFECTS:
+    for defect in Defect:
         assert report.defect_counts[defect] == (1 if defect in defects else 0)
 
 
@@ -123,7 +122,7 @@ def test_a_clean_store_has_no_defects_and_every_study_is_current(
 
     assert not report.has_defects
     assert report.study_defects == {}
-    assert report.store_defects == ()
+    assert (report.manifest_state, report.manifest_out_of_date) == (ManifestState.OK, 0)
     assert (report.studies_checked, report.current, report.stale) == (3, 3, 0)
     assert (report.quarantine_records, report.shadowed_records, report.tmp_leftovers) == (0, 0, 0)
     assert (report.not_in_manifest, report.unexpected_entries) == (0, 0)
@@ -165,7 +164,9 @@ def test_a_missing_shard(ingested_store: IngestedStoreFactory) -> None:
     ingested = ingested_store()
     _shard(ingested).unlink()
 
-    _assert_only(_validate(ingested), "s0001", Defect.SHARD_MISSING, Defect.MANIFEST_MISMATCH)
+    report = _validate(ingested)
+    _assert_only(report, "s0001", Defect.SHARD_MISSING)
+    assert report.manifest_out_of_date == 1
 
 
 @pytest.mark.parametrize(
@@ -182,7 +183,8 @@ def test_unreadable_metadata(ingested_store: IngestedStoreFactory, content: str 
         path.write_text(content)
 
     report = _validate(ingested)
-    _assert_only(report, "s0001", Defect.METADATA_UNREADABLE, Defect.MANIFEST_MISMATCH)
+    _assert_only(report, "s0001", Defect.METADATA_UNREADABLE)
+    assert report.manifest_out_of_date == 1
     assert (report.current, report.stale) == (2, 0)
 
 
@@ -282,7 +284,9 @@ def test_a_non_string_voxels_sha256_skips_the_voxel_comparison(
     ingested = ingested_store()
     _edit_metadata(ingested, _set_attribute("voxels_sha256", 7))
 
-    _assert_only(_validate(ingested), "s0001", Defect.ATTRIBUTES_INVALID, Defect.MANIFEST_MISMATCH)
+    report = _validate(ingested)
+    _assert_only(report, "s0001", Defect.ATTRIBUTES_INVALID)
+    assert report.manifest_out_of_date == 1
 
 
 def test_a_stale_study_is_not_checked_for_the_output_size(
@@ -331,25 +335,31 @@ def test_unexpected_entries_are_counted_but_not_defects(
     assert report.studies_checked == 3
 
 
-def test_a_missing_manifest(ingested_store: IngestedStoreFactory) -> None:
+# The manifest is a snapshot, so its findings are counts
+
+
+def test_a_missing_manifest_is_a_state_and_no_defect(
+    ingested_store: IngestedStoreFactory,
+) -> None:
     ingested = ingested_store()
     _layout(ingested).manifest_path.unlink()
 
     report = _validate(ingested)
-    assert report.study_defects == {}
-    assert report.store_defects == (Defect.MANIFEST_MISSING,)
-    assert report.has_defects
-    assert report.not_in_manifest == 0
-    assert defect_lines(report) == ["store: manifest_missing"]
+    assert not report.has_defects
+    assert report.manifest_state is ManifestState.MISSING
+    assert (report.manifest_out_of_date, report.not_in_manifest) == (0, 0)
+    assert defect_lines(report) == []
+    assert "Manifest: missing" in count_lines(report)
 
 
-def test_a_missing_manifest_over_no_study_is_no_defect(tmp_path: Path) -> None:
+def test_a_missing_manifest_over_no_study_is_still_missing(tmp_path: Path) -> None:
     layout = StoreLayout.at(tmp_path)
     layout.create()
     (layout.studies_dir / "stray.txt").write_text("x")
 
     report = validate_store(layout, clock=_ticks())
     assert not report.has_defects
+    assert report.manifest_state is ManifestState.MISSING
     assert (report.studies_checked, report.unexpected_entries) == (0, 1)
 
 
@@ -370,8 +380,10 @@ def test_an_unreadable_manifest(ingested_store: IngestedStoreFactory, damage: st
         _edit_manifest(ingested, _rename_first_study)
 
     report = _validate(ingested)
-    assert report.study_defects == {}
-    assert report.store_defects == (Defect.MANIFEST_UNREADABLE,)
+    assert not report.has_defects
+    assert report.manifest_state is ManifestState.UNREADABLE
+    assert (report.manifest_out_of_date, report.not_in_manifest) == (0, 0)
+    assert "Manifest: unreadable" in count_lines(report)
 
 
 def _grow_stored_bytes(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -379,48 +391,68 @@ def _grow_stored_bytes(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return rows
 
 
-def _mark_pending(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    rows[1].update(
+def _pend(row: dict[str, Any]) -> None:
+    row.update(
         state="pending", spec_hash=None, store_spec_hash=None, voxels_sha256=None, completed_at=None
     )
+
+
+def _mark_pending(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    _pend(rows[1])
     return rows
 
 
-def test_an_edited_done_row_is_a_manifest_mismatch(ingested_store: IngestedStoreFactory) -> None:
-    ingested = ingested_store()
-    _edit_manifest(ingested, _grow_stored_bytes)
+def _mark_all_pending(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    for row in rows:
+        _pend(row)
+    return rows
 
-    _assert_only(_validate(ingested), "s0001", Defect.MANIFEST_MISMATCH)
 
-
-def test_a_current_study_with_a_pending_row_is_a_manifest_mismatch(
+@pytest.mark.parametrize(
+    ("change", "out_of_date"),
+    [(_grow_stored_bytes, 1), (_mark_pending, 1), (_mark_all_pending, 3)],
+    ids=["edited_done_row", "pending_row", "killed_run"],
+)
+def test_an_out_of_date_row_is_counted_and_no_defect(
     ingested_store: IngestedStoreFactory,
+    change: Callable[[list[dict[str, Any]]], list[dict[str, Any]]],
+    out_of_date: int,
 ) -> None:
     ingested = ingested_store()
-    _edit_manifest(ingested, _mark_pending)
+    _edit_manifest(ingested, change)
 
-    _assert_only(_validate(ingested), "s0001", Defect.MANIFEST_MISMATCH)
+    report = _validate(ingested)
+    assert not report.has_defects
+    assert report.manifest_state is ManifestState.OK
+    assert report.manifest_out_of_date == out_of_date
+    lines = count_lines(report)
+    assert "Manifest: ok" in lines
+    assert (
+        f"Studies the manifest is out of date for, rebuilt by the next run: {out_of_date}" in lines
+    )
 
 
-def test_a_done_row_without_a_directory_is_a_manifest_mismatch(
+def test_a_done_row_without_a_directory_is_out_of_date(
     ingested_store: IngestedStoreFactory,
 ) -> None:
     ingested = ingested_store()
     shutil.rmtree(_study(ingested))
 
     report = _validate(ingested)
-    _assert_only(report, "s0001", Defect.MANIFEST_MISMATCH)
-    assert report.studies_checked == 2
+    assert not report.has_defects
+    assert (report.studies_checked, report.manifest_out_of_date) == (2, 1)
 
 
-def test_a_defective_study_with_a_pending_row_gets_no_manifest_mismatch(
+def test_a_defective_study_with_a_pending_row_is_not_out_of_date(
     ingested_store: IngestedStoreFactory,
 ) -> None:
     ingested = ingested_store()
     _edit_manifest(ingested, _mark_pending)
     (_study(ingested) / "run.json").unlink()
 
-    _assert_only(_validate(ingested), "s0001", Defect.RUN_RECORD_INVALID)
+    report = _validate(ingested)
+    _assert_only(report, "s0001", Defect.RUN_RECORD_INVALID)
+    assert report.manifest_out_of_date == 0
 
 
 # Counts that are not defects
@@ -496,14 +528,15 @@ def test_defect_and_count_lines(ingested_store: IngestedStoreFactory) -> None:
 
     report = _validate(ingested)
     assert defect_lines(report) == [
-        "s0001: manifest_mismatch, shard_missing",
+        "s0001: shard_missing",
         "s0002: run_record_invalid",
     ]
     lines = count_lines(report)
     assert lines[0] == "Studies checked: 3"
     assert "  shard_missing: 1" in lines
     assert "  voxels_mismatch: 0" in lines
-    assert lines[-1] == "Store defects: none"
+    assert "Manifest: ok" in lines
+    assert not any(line.startswith("Store defects") for line in lines)
     assert not any(study_id in line for line in lines for study_id in STUDIES)
 
 

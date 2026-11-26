@@ -1,13 +1,15 @@
-"""Read-only validation of the store (ADR 0003, amendments from task 6).
+"""Read-only validation of the store (ADR 0003, amendments from task 6 and from stage 1).
 
 ``validate_store`` checks every published study, the quarantine records, ``tmp/`` and the manifest
-against each other and reports defects and counts. It reads the store only: never the zip index,
+and reports defects and counts. It reads the store only: never the zip index,
 ``train.csv`` or the selection. It never writes, renames or deletes anything, and it logs nothing.
 The caller takes the store lock.
 
 A defect is damage that the next run does not repair by itself. Stale studies, quarantine records
 shadowed by a published study, leftovers in ``tmp/``, published studies outside the manifest and
-unexpected entries are counts, not defects: the next run redoes, deletes or ignores them.
+unexpected entries are counts, not defects: the next run redoes, deletes or ignores them. Manifest
+findings are not defects either: the manifest is a snapshot that a kill leaves out of date, and the
+next run rebuilds it.
 
 Studies are named by study id only. Unexpected entries are counted and never named, because their
 names could be anything.
@@ -63,7 +65,7 @@ _MANIFEST_COLUMNS = (
 
 
 class Defect(StrEnum):
-    """A finding that makes validation fail."""
+    """A finding about one study that makes validation fail."""
 
     METADATA_UNREADABLE = "metadata_unreadable"
     SHARD_MISSING = "shard_missing"
@@ -72,13 +74,14 @@ class Defect(StrEnum):
     VOXELS_UNREADABLE = "voxels_unreadable"
     VOXELS_MISMATCH = "voxels_mismatch"
     RECORD_INVALID = "record_invalid"
-    MANIFEST_MISMATCH = "manifest_mismatch"
-    MANIFEST_MISSING = "manifest_missing"
-    MANIFEST_UNREADABLE = "manifest_unreadable"
 
 
-STORE_DEFECTS = (Defect.MANIFEST_MISSING, Defect.MANIFEST_UNREADABLE)
-STUDY_DEFECTS = tuple(defect for defect in Defect if defect not in STORE_DEFECTS)
+class ManifestState(StrEnum):
+    """Whether the manifest could be compared with the studies on disk."""
+
+    OK = "ok"
+    MISSING = "missing"
+    UNREADABLE = "unreadable"
 
 
 @dataclass(frozen=True)
@@ -86,12 +89,12 @@ class ValidationReport:
     """The defects and counts of one validation.
 
     ``study_defects`` holds only studies with a defect, by sorted study id, each with a sorted
-    tuple of defects. ``defect_counts`` holds the number of studies per study-level defect, zero
-    included.
+    tuple of defects. ``defect_counts`` holds the number of studies per defect, zero included.
+    ``manifest_out_of_date`` is the number of studies whose manifest row disagrees with disk; it
+    and ``not_in_manifest`` are zero unless ``manifest_state`` is ``ok``.
     """
 
     study_defects: Mapping[str, tuple[Defect, ...]]
-    store_defects: tuple[Defect, ...]
     studies_checked: int
     current: int
     stale: int
@@ -99,13 +102,15 @@ class ValidationReport:
     shadowed_records: int
     tmp_leftovers: int
     not_in_manifest: int
+    manifest_state: ManifestState
+    manifest_out_of_date: int
     unexpected_entries: int
     defect_counts: Mapping[Defect, int]
 
     @property
     def has_defects(self) -> bool:
-        """True when any study or the store has a defect."""
-        return bool(self.study_defects or self.store_defects)
+        """True when any study has a defect."""
+        return bool(self.study_defects)
 
 
 @dataclass
@@ -158,7 +163,7 @@ def validate_store(
     published = set(scan_studies(layout.studies_dir)).intersection(studies)
 
     records, shadowed, stray = _check_quarantine(layout.quarantine_dir, published, defects)
-    store_defects, not_in_manifest = _check_manifest(
+    manifest_state, out_of_date, not_in_manifest = _check_manifest(
         layout.manifest_path, studies, published, defects
     )
     study_defects = {
@@ -166,7 +171,6 @@ def validate_store(
     }
     return ValidationReport(
         study_defects=study_defects,
-        store_defects=store_defects,
         studies_checked=len(studies),
         current=sum(study.current for study in studies.values()),
         stale=sum(study.attributes is not None and not study.current for study in studies.values()),
@@ -174,19 +178,18 @@ def validate_store(
         shadowed_records=shadowed,
         tmp_leftovers=len(list(layout.tmp_dir.iterdir())) if layout.tmp_dir.is_dir() else 0,
         not_in_manifest=not_in_manifest,
+        manifest_state=manifest_state,
+        manifest_out_of_date=out_of_date,
         unexpected_entries=unexpected + stray,
         defect_counts={
-            defect: sum(defect in found for found in study_defects.values())
-            for defect in STUDY_DEFECTS
+            defect: sum(defect in found for found in study_defects.values()) for defect in Defect
         },
     )
 
 
 def defect_lines(report: ValidationReport) -> list[str]:
-    """Return one line per defective study, ``<study_id>: <defect>, ...``, then per store defect."""
-    lines = [f"{study_id}: {', '.join(found)}" for study_id, found in report.study_defects.items()]
-    lines.extend(f"store: {defect}" for defect in report.store_defects)
-    return lines
+    """Return one line per defective study, ``<study_id>: <defect>, ...``."""
+    return [f"{study_id}: {', '.join(found)}" for study_id, found in report.study_defects.items()]
 
 
 def count_lines(report: ValidationReport) -> list[str]:
@@ -198,12 +201,14 @@ def count_lines(report: ValidationReport) -> list[str]:
         f"Quarantine records: {report.quarantine_records:,}",
         f"  shadowed by a published study: {report.shadowed_records:,}",
         f"Leftovers in tmp/: {report.tmp_leftovers:,}",
+        f"Manifest: {report.manifest_state}",
+        "Studies the manifest is out of date for, rebuilt by the next run: "
+        f"{report.manifest_out_of_date:,}",
         f"Published studies not in the manifest: {report.not_in_manifest:,}",
         f"Unexpected entries: {report.unexpected_entries:,}",
         "Studies per defect:",
     ]
     lines.extend(f"  {defect}: {count:,}" for defect, count in report.defect_counts.items())
-    lines.append(f"Store defects: {', '.join(report.store_defects) or 'none'}")
     return lines
 
 
@@ -367,27 +372,33 @@ def _check_manifest(
     path: Path,
     studies: Mapping[str, _Study],
     published: set[str],
-    defects: dict[str, set[Defect]],
-) -> tuple[tuple[Defect, ...], int]:
-    """Compare the manifest with the studies on disk. Return the store defects and the number of
-    published studies without a manifest row."""
+    defects: Mapping[str, set[Defect]],
+) -> tuple[ManifestState, int, int]:
+    """Compare the manifest with the studies on disk.
+
+    Return its state, the number of studies it is out of date for and the number of published
+    studies without a manifest row. A study is out of date when its done row disagrees with disk,
+    or when it is current, has no defect and its row is not done.
+    """
     if not path.exists():
-        return ((Defect.MANIFEST_MISSING,) if studies else ()), 0
+        return ManifestState.MISSING, 0, 0
     rows = _read_manifest(path)
     if rows is None:
-        return (Defect.MANIFEST_UNREADABLE,), 0
+        return ManifestState.UNREADABLE, 0, 0
     by_id = {str(row["study_id"]): row for row in rows}
-    for study_id, row in by_id.items():
-        if row["state"] == StudyState.DONE and _differs(row, studies.get(study_id)):
-            defects.setdefault(study_id, set()).add(Defect.MANIFEST_MISMATCH)
+    out_of_date = {
+        study_id
+        for study_id, row in by_id.items()
+        if row["state"] == StudyState.DONE and _differs(row, studies.get(study_id))
+    }
     not_in_manifest = 0
     for study_id, study in studies.items():
         found = by_id.get(study_id)
         if found is None:
             not_in_manifest += study_id in published
         elif study.current and not defects[study_id] and found["state"] != StudyState.DONE:
-            defects[study_id].add(Defect.MANIFEST_MISMATCH)
-    return (), not_in_manifest
+            out_of_date.add(study_id)
+    return ManifestState.OK, len(out_of_date), not_in_manifest
 
 
 def _differs(row: Mapping[str, Any], study: _Study | None) -> bool:
