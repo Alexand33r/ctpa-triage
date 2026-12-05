@@ -113,9 +113,10 @@ Exit codes:
 
 ```sh
 ctpa-triage ingest qc
+ctpa-triage ingest qc --mask-status short_extent --mask-status implausible_volume
 ```
 
-The command writes a static HTML sheet of the stage-1 lung crops to `<data_dir>/rspect/derived/qc/stage1-<UTC timestamp>/`, and prints that path relative to the data directory. It has no options. It reads the store only, takes the store lock, and fails if the output directory already exists.
+The command writes a static HTML sheet of the stage-1 lung crops to `<data_dir>/rspect/derived/qc/stage1-<UTC timestamp>/`, and prints that path relative to the data directory. The repeatable option `--mask-status` (`no_component`, `narrow`, `short_extent`, `implausible_volume` or `ok`) replaces the stage-1 selection with the done studies of any stage that have one of the given mask statuses, for example to look at every `short_extent` study of the full run. The sheet then goes to `<data_dir>/rspect/derived/qc/mask-<statuses sorted, joined by "-">-<UTC timestamp>/`, and its title says which statuses it shows. A selection that matches no study writes an empty page and reports 0 studies. It reads the store only, takes the store lock, and fails if the output directory already exists.
 
 The sheet covers every study that is done and in stage 1. Each study gets one tile, `tiles/<study_id>.png`: the axial, coronal and sagittal views through the middle of the stored volume in the lung window (level -600 HU, width 1500 HU), side by side. The side views are resampled along z to the physical aspect ratio, with superior at the top. `index.html` groups the studies by mask status (`no_component`, `narrow`, `short_extent`, `implausible_volume`, `ok`) and then by label group, and shows study id, group, mask status, stored slices, lung volume (ml) and lung z-extent (mm) under each tile. The header shows the generation time (UTC), the spec hash and the store spec hash. Open it in a browser. Look at the non-`ok` sections first.
 

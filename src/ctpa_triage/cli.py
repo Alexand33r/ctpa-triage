@@ -45,6 +45,7 @@ from ctpa_triage.ingest.validate import (
     validate_store,
 )
 from ctpa_triage.ingest.worker import describe_error
+from ctpa_triage.preprocessing.masks import MaskStatus
 from ctpa_triage.settings import Settings, describe_validation_error
 from ctpa_triage.store.spec import INT16_SPEC, StoreSpec
 from ctpa_triage.store.volume_store import StoreLayout, acquire_store_lock
@@ -278,16 +279,26 @@ def _utc_now() -> datetime:
 
 
 @ingest_app.command("qc")
-def qc_command() -> None:
-    """Write a visual QC sheet of the stage-1 lung crops under the data directory.
+def qc_command(
+    mask_status: Annotated[
+        list[MaskStatus] | None,
+        typer.Option(
+            help="Render the done studies with this mask status, in any stage. Repeatable.",
+        ),
+    ] = None,
+) -> None:
+    """Write a visual QC sheet of stored lung crops under the data directory.
 
-    Renders three orthogonal lung-window views per stored stage-1 study into
-    ``<data_dir>/rspect/derived/qc/stage1-<UTC timestamp>/``. The sheet is derived data: it stays
-    under the data directory. Prints the output path and the counts per section on stdout and one
-    line per unreadable study on stderr. The exit code is 0 when every study rendered, 1 when
-    settings are invalid, the store or manifest is missing or the output directory exists, 3 with
-    at least one unreadable study, 4 on an unexpected error and 5 when another process holds the
-    store lock.
+    Renders three orthogonal lung-window views per stored study. Without ``--mask-status`` the
+    studies are the stage-1 studies and the output goes to
+    ``<data_dir>/rspect/derived/qc/stage1-<UTC timestamp>/``. With it, the studies are the done
+    studies of any stage with one of the given mask statuses, and the output goes to
+    ``<data_dir>/rspect/derived/qc/mask-<statuses sorted, joined by "-">-<UTC timestamp>/``. The
+    sheet is derived data: it stays under the data directory. Prints the output path and the
+    counts per section on stdout and one line per unreadable study on stderr. The exit code is 0
+    when every study rendered, 1 when settings are invalid, the store or manifest is missing or
+    the output directory exists, 3 with at least one unreadable study, 4 on an unexpected error
+    and 5 when another process holds the store lock.
     """
     try:
         settings = Settings()
@@ -300,12 +311,14 @@ def qc_command() -> None:
     if not layout.manifest_path.is_file():
         raise _fail("Manifest not found. Run ingest first.")
     started = _utc_now()
+    mask_statuses = frozenset(mask_status) if mask_status else None
+    prefix = "stage1" if mask_statuses is None else f"mask-{'-'.join(sorted(mask_statuses))}"
     out_dir = (
         settings.data_dir
         / "rspect"
         / "derived"
         / "qc"
-        / f"stage1-{started.strftime(QC_TIMESTAMP_FORMAT)}"
+        / f"{prefix}-{started.strftime(QC_TIMESTAMP_FORMAT)}"
     )
     report: QcReport | None = None
     locked = False
@@ -318,7 +331,9 @@ def qc_command() -> None:
             try:
                 if not out_dir.exists():
                     out_dir.mkdir(parents=True)
-                    report = build_qc_sheet(layout, out_dir, generated_at=started)
+                    report = build_qc_sheet(
+                        layout, out_dir, generated_at=started, mask_statuses=mask_statuses
+                    )
             finally:
                 os.close(lock)
     except Exception as error:

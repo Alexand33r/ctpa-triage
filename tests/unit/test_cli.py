@@ -38,6 +38,7 @@ from ctpa_triage.ingest.validate import (
     validate_store,
 )
 from ctpa_triage.ingest.worker import LogQueue
+from ctpa_triage.preprocessing.masks import MaskStatus
 from ctpa_triage.store.spec import INT16_SPEC
 from ctpa_triage.store.volume_store import SHARD_PATH, StoreLayout, acquire_store_lock
 
@@ -953,3 +954,60 @@ def test_qc_names_the_output_directory_after_the_utc_time(
     assert result.exit_code == 0, result.output
     [created] = (data_dir / "rspect" / "derived" / "qc").iterdir()
     assert re.fullmatch(r"stage1-\d{8}T\d{6}Z", created.name)
+
+
+def set_mask_status(layout: StoreLayout, status: MaskStatus) -> None:
+    manifest = pd.read_parquet(layout.manifest_path)
+    manifest["mask_status"] = str(status)
+    manifest.to_parquet(layout.manifest_path, index=False)
+
+
+def test_qc_mask_status_selects_studies_and_names_the_directory_after_the_statuses(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    ingested_store()
+    data_dir = configure_valid(monkeypatch, tmp_path)
+    fix_qc_time(monkeypatch)
+    set_mask_status(StoreLayout.at(data_dir), MaskStatus.NARROW)
+
+    result = CliRunner().invoke(
+        app, ["ingest", "qc", "--mask-status", "short_extent", "--mask-status", "narrow"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""
+    lines = result.stdout.splitlines()
+    assert lines[0] == "QC sheet: rspect/derived/qc/mask-narrow-short_extent-20261124T103005Z/"
+    assert lines[1] == "Studies rendered: 3"
+    page = (data_dir / lines[0].removeprefix("QC sheet: ") / "index.html").read_text()
+    assert "<h1>QC sheet: mask status narrow, short_extent</h1>" in page
+
+
+def test_qc_with_a_single_mask_status_and_no_match_renders_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    ingested_store()
+    data_dir = configure_valid(monkeypatch, tmp_path)
+    fix_qc_time(monkeypatch)
+    set_mask_status(StoreLayout.at(data_dir), MaskStatus.OK)
+
+    result = CliRunner().invoke(app, ["ingest", "qc", "--mask-status", "implausible_volume"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines()[:2] == [
+        "QC sheet: rspect/derived/qc/mask-implausible_volume-20261124T103005Z/",
+        "Studies rendered: 0",
+    ]
+
+
+def test_qc_with_an_invalid_mask_status_exits_2_and_creates_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    ingested_store()
+    data_dir = configure_valid(monkeypatch, tmp_path)
+
+    result = CliRunner().invoke(app, ["ingest", "qc", "--mask-status", "blurry"])
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert not (data_dir / "rspect" / "derived" / "qc").exists()

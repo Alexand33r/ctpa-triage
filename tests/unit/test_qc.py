@@ -18,6 +18,7 @@ from ctpa_triage.ingest.qc import (
     lung_window,
     orthogonal_views,
 )
+from ctpa_triage.preprocessing.masks import MaskStatus
 from ctpa_triage.store.volume_store import SHARD_PATH, StoreLayout
 
 if TYPE_CHECKING:
@@ -389,3 +390,72 @@ def test_building_a_sheet_leaves_the_store_untouched(
 
     assert sorted(layout.root.rglob("*")) == entries
     assert {path: path.read_bytes() for path in entries if path.is_file()} == before
+
+
+def test_a_mask_status_selection_ignores_stage1_and_excludes_other_studies(
+    tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    layout = _layout(ingested_store(studies=5))
+    _edit_manifest(
+        layout,
+        {
+            "s0000": {"mask_status": "narrow", "in_stage1": False},
+            "s0001": {"mask_status": "narrow", "in_stage1": True},
+            "s0002": {"mask_status": "narrow", "state": "quarantined"},
+            "s0003": {"mask_status": "ok", "in_stage1": False},
+            "s0004": {"mask_status": "short_extent", "in_stage1": False},
+        },
+    )
+    out_dir = _out(tmp_path)
+
+    report = build_qc_sheet(
+        layout, out_dir, mask_statuses=frozenset({MaskStatus.NARROW, MaskStatus.SHORT_EXTENT})
+    )
+
+    assert report.studies_rendered == 3
+    assert sorted(path.name for path in (out_dir / "tiles").iterdir()) == [
+        "s0000.png",
+        "s0001.png",
+        "s0004.png",
+    ]
+    assert sum(report.section_counts.values()) == 3
+    assert {status for status, _ in report.section_counts} == {"narrow", "short_extent"}
+
+
+def test_an_empty_mask_status_selection_writes_a_page_with_no_studies(
+    tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    layout = _layout(ingested_store())
+    out_dir = _out(tmp_path)
+
+    report = build_qc_sheet(layout, out_dir, mask_statuses=frozenset())
+
+    assert report == QcReport(studies_rendered=0, unreadable=(), section_counts={})
+    assert list((out_dir / "tiles").iterdir()) == []
+    page = (out_dir / "index.html").read_text(encoding="utf-8")
+    assert "<title>QC sheet: mask status </title>" in page
+    assert "<img" not in page
+
+
+def test_the_title_names_the_sorted_mask_statuses(
+    tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    layout = _layout(ingested_store())
+    stage1_dir = _out(tmp_path)
+    selected_dir = tmp_path / "selected"
+    selected_dir.mkdir()
+
+    build_qc_sheet(layout, stage1_dir)
+    build_qc_sheet(
+        layout,
+        selected_dir,
+        mask_statuses=frozenset({MaskStatus.SHORT_EXTENT, MaskStatus.NARROW}),
+    )
+
+    stage1_page = (stage1_dir / "index.html").read_text(encoding="utf-8")
+    assert "<title>Stage-1 QC sheet</title>" in stage1_page
+    assert "<h1>Stage-1 QC sheet</h1>" in stage1_page
+    selected_page = (selected_dir / "index.html").read_text(encoding="utf-8")
+    title = "QC sheet: mask status narrow, short_extent"
+    assert f"<title>{title}</title>" in selected_page
+    assert f"<h1>{title}</h1>" in selected_page
