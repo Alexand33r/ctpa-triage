@@ -1,4 +1,4 @@
-"""Visual QC sheet of the stage-1 lung crops (ADR 0002, Consequences).
+"""Visual QC sheet of stored lung crops, the stage-1 studies by default (ADR 0002, Consequences).
 
 ``build_qc_sheet`` renders one PNG tile per stored study, three orthogonal views in the lung
 window, and one static ``index.html`` that groups the tiles by mask status and label group. It
@@ -139,19 +139,28 @@ def compose(views: Sequence[UInt8Image]) -> UInt8Image:
 
 
 def build_qc_sheet(
-    layout: StoreLayout, out_dir: Path, *, generated_at: datetime | None = None
+    layout: StoreLayout,
+    out_dir: Path,
+    *,
+    generated_at: datetime | None = None,
+    mask_statuses: frozenset[MaskStatus] | None = None,
 ) -> QcReport:
-    """Write ``out_dir/tiles/<study_id>.png`` and ``out_dir/index.html`` for the stage-1 studies.
+    """Write ``out_dir/tiles/<study_id>.png`` and ``out_dir/index.html`` for the selected studies.
 
-    The studies are the manifest rows that are done and in stage 1. A study whose volume cannot
-    be read gets no tile, a placeholder in the page, and its id in ``QcReport.unreadable``. The
-    studies are read one at a time. ``out_dir`` must exist. ``generated_at`` is the time shown in
-    the header, now by default.
+    Without ``mask_statuses`` the studies are the manifest rows that are done and in stage 1.
+    With it they are the done studies of any stage whose mask status is in the set, and
+    ``in_stage1`` is ignored. An empty set selects no study and is not an error. A study whose
+    volume cannot be read gets no tile, a placeholder in the page, and its id in
+    ``QcReport.unreadable``. The studies are read one at a time. ``out_dir`` must exist.
+    ``generated_at`` is the time shown in the header, now by default.
     """
     manifest = pd.read_parquet(layout.manifest_path, columns=list(_MANIFEST_COLUMNS))
-    selected = manifest.loc[
-        (manifest["state"] == StudyState.DONE) & manifest["in_stage1"].eq(True)
-    ].sort_values("study_id")
+    is_done = manifest["state"] == StudyState.DONE
+    if mask_statuses is None:
+        chosen = is_done & manifest["in_stage1"].eq(True)
+    else:
+        chosen = is_done & manifest["mask_status"].isin(mask_statuses)
+    selected = manifest.loc[chosen].sort_values("study_id")
     tiles_dir = out_dir / TILES_DIRNAME
     tiles_dir.mkdir()
 
@@ -176,7 +185,8 @@ def build_qc_sheet(
         sorted(selected["store_spec_hash"].unique()),
     )
     (out_dir / INDEX_FILENAME).write_text(
-        _page(sections, frozenset(unreadable), hashes, when), encoding="utf-8"
+        _page(_title(mask_statuses), sections, frozenset(unreadable), hashes, when),
+        encoding="utf-8",
     )
     return QcReport(
         studies_rendered=rendered,
@@ -222,13 +232,21 @@ def _sections(studies: list[_Study]) -> dict[Section, list[_Study]]:
     return sections
 
 
+def _title(mask_statuses: frozenset[MaskStatus] | None) -> str:
+    if mask_statuses is None:
+        return "Stage-1 QC sheet"
+    return f"QC sheet: mask status {', '.join(sorted(mask_statuses))}"
+
+
 def _page(
+    title: str,
     sections: dict[Section, list[_Study]],
     unreadable: frozenset[str],
     hashes: tuple[list[str], list[str]],
     generated_at: datetime,
 ) -> str:
     escape = html.escape
+    heading = escape(title)
     spec_hashes = ", ".join(escape(value) for value in hashes[0])
     store_hashes = ", ".join(escape(value) for value in hashes[1])
     stamp = escape(generated_at.strftime("%Y-%m-%d %H:%M:%S"))
@@ -237,7 +255,7 @@ def _page(
         '<html lang="en">',
         "<head>",
         '<meta charset="utf-8">',
-        "<title>Stage-1 QC sheet</title>",
+        f"<title>{heading}</title>",
         "<style>",
         "body { font-family: sans-serif; margin: 1rem; }",
         "figure { display: inline-block; margin: 0 1rem 1rem 0; vertical-align: top; }",
@@ -246,7 +264,7 @@ def _page(
         "</style>",
         "</head>",
         "<body>",
-        "<h1>Stage-1 QC sheet</h1>",
+        f"<h1>{heading}</h1>",
         f"<p>Generated {stamp} UTC</p>",
         f"<p>spec_hash: {spec_hashes}</p>",
         f"<p>store_spec_hash: {store_hashes}</p>",
