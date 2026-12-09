@@ -137,6 +137,8 @@ _ATTRIBUTE_COLUMNS = (
     "z_spacing_max_mm",
     "kvp",
     "image_orientation",
+    "patient_position",
+    "instance_direction",
     "convolution_kernel",
     "bits_stored",
     "pixel_representation",

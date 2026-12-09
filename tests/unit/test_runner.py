@@ -455,6 +455,8 @@ def test_a_complete_run_publishes_every_study_and_writes_the_manifest(
     assert row["stored_bytes"] == shard.stat().st_size
     assert row["source_slice_count"] == 8
     assert row["image_orientation"] == [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    assert row["patient_position"] is None
+    assert row["instance_direction"] == 0
     assert row["study_attempts"] == 1
     assert row["crc_verified_entries"] == 8
     assert row["quarantine_reason"] is None

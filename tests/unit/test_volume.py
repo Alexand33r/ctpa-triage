@@ -4,7 +4,7 @@ import contextlib
 import io
 import random
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -16,6 +16,7 @@ from pydicom.encaps import encapsulate, generate_frames
 from pydicom.errors import InvalidDicomError
 from pydicom.uid import JPEGBaseline8Bit, generate_uid
 
+from ctpa_triage.ingest import volume
 from ctpa_triage.ingest.errors import (
     DicomParseError,
     HuRangeError,
@@ -535,3 +536,92 @@ def test_corrupted_jpeg_lossless_frames_are_rejected(
     slices[2] = rewrite(slices[2], PixelData=encapsulate([broken]))
 
     assert_rejected(as_entries(slices), UnsupportedPixelEncodingError, "entry 2: .*not be decoded")
+
+
+def _positioned(
+    dicom_slice: SliceFactory,
+    numbers: Sequence[int | None],
+    positions: Sequence[float] | None = None,
+    tags: Mapping[str, object] | None = None,
+) -> list[bytes]:
+    """Slices at ``positions`` (ascending by default) with the given InstanceNumber each."""
+    slices = []
+    for i, number in enumerate(numbers):
+        overrides = dict(tags or {})
+        if number is not None:
+            overrides["InstanceNumber"] = number
+        z = 1.25 * i if positions is None else positions[i]
+        slices.append(dicom_slice(signed_pixels(i), position=z, overrides=overrides))
+    return slices
+
+
+@pytest.mark.filterwarnings("ignore:Invalid value for VR CS")
+@pytest.mark.parametrize("value", ["HFS", "FFS", "  HFS \t"])
+def test_patient_position_is_read_and_stripped(dicom_slice: SliceFactory, value: str) -> None:
+    slices = _positioned(dicom_slice, [1, 2, 3], tags={"PatientPosition": value})
+    assert build_volume(as_entries(slices)).geometry.patient_position == value.strip()
+
+
+@pytest.mark.parametrize("omit", [True, False])
+def test_patient_position_absent_or_blank_is_none(dicom_slice: SliceFactory, omit: bool) -> None:
+    tags: dict[str, object] = {} if omit else {"PatientPosition": "  "}
+    slices = _positioned(dicom_slice, [1, 2, 3], tags=tags)
+    assert build_volume(as_entries(slices)).geometry.patient_position is None
+
+
+def test_patient_position_comes_from_the_first_sorted_slice(dicom_slice: SliceFactory) -> None:
+    slices = [
+        dicom_slice(signed_pixels(i), position=z, overrides={"PatientPosition": p})
+        for i, (z, p) in enumerate([(5.0, "FFS"), (0.0, "HFS"), (2.5, "FFS")])
+    ]
+    assert build_volume(as_entries(slices)).geometry.patient_position == "HFS"
+
+
+@pytest.mark.parametrize(
+    ("numbers", "positions", "expected"),
+    [
+        ([1, 2, 3], [0.0, 1.25, 2.5], 1),
+        ([3, 2, 1], [0.0, 1.25, 2.5], -1),
+        ([1, 3, 2], [0.0, 1.25, 2.5], 0),
+        ([1, 1, 2], [0.0, 1.25, 2.5], 0),
+        ([1, None, 3], [0.0, 1.25, 2.5], 0),
+        # Supplied out of spatial order: the sort puts the numbers into 3, 2, 1 order.
+        ([1, 2, 3], [2.5, 1.25, 0.0], -1),
+        ([2, 3, 1], [1.25, 2.5, 0.0], 1),
+    ],
+    ids=["rising", "falling", "mixed", "tied", "missing", "reversed", "shuffled"],
+)
+def test_instance_direction(
+    dicom_slice: SliceFactory,
+    numbers: list[int | None],
+    positions: list[float],
+    expected: int,
+) -> None:
+    slices = _positioned(dicom_slice, numbers, positions)
+    assert build_volume(as_entries(slices)).geometry.instance_direction == expected
+
+
+def test_multi_valued_patient_position_is_none(dicom_slice: SliceFactory) -> None:
+    slices = _positioned(dicom_slice, [1, 2, 3], tags={"PatientPosition": ["HFS", "FFS"]})
+    assert build_volume(as_entries(slices)).geometry.patient_position is None
+
+
+def test_unreadable_diagnostic_tags_do_not_fail_the_study(
+    dicom_slice: SliceFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``_value`` raises DicomParseError for an unreadable element; for these two tags the study
+    must still build."""
+    real = volume._value
+
+    def unreadable(dataset: Dataset, keyword: str, position: int) -> object:
+        if keyword in {"PatientPosition", "InstanceNumber"}:
+            raise DicomParseError(f"entry {position}: tag {keyword} is missing or invalid")
+        return real(dataset, keyword, position)
+
+    monkeypatch.setattr(volume, "_value", unreadable)
+    slices = _positioned(dicom_slice, [1, 2, 3], tags={"PatientPosition": "HFS"})
+
+    geometry = build_volume(as_entries(slices)).geometry
+
+    assert geometry.patient_position is None
+    assert geometry.instance_direction == 0

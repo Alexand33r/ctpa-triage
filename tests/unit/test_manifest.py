@@ -51,6 +51,8 @@ EXPECTED_TYPES: dict[str, str] = {
     "z_spacing_max_mm": "double",
     "kvp": "double",
     "image_orientation": "fixed_size_list<item: double>[6]",
+    "patient_position": "string",
+    "instance_direction": "int8",
     "convolution_kernel": "string",
     "bits_stored": "int8",
     "pixel_representation": "int8",
@@ -180,6 +182,8 @@ def test_round_trip_with_all_optional_columns_null(tmp_path: Path) -> None:
             assert read[name].null_count == 0, name
     assert read["kvp"].null_count == 3
     assert read["image_orientation"].null_count == 3
+    assert read["patient_position"].null_count == 3
+    assert read["instance_direction"].null_count == 3
     assert read["completed_at"].null_count == 3
     assert read["spec_hash"].to_pylist() == ["a", None, None]
 
@@ -192,6 +196,7 @@ def test_round_trip_with_every_column_present(tmp_path: Path) -> None:
     assert read.schema == MANIFEST_SCHEMA
     row = read.to_pylist()[0]
     assert row["image_orientation"] == [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    assert (row["patient_position"], row["instance_direction"]) == ("x", 3)
     assert row["completed_at"] == dt.datetime(2026, 11, 19, 12, 0, tzinfo=dt.UTC)
     assert row["state"] == "done"
     assert row["study_attempts"] == 3
@@ -292,6 +297,8 @@ def test_orientation_tuple_is_accepted() -> None:
         ("study_attempts", 300),
         ("compressed_bytes", 2**70),
         ("image_orientation", ["a"] * 6),
+        ("instance_direction", 300),
+        ("patient_position", 5),
     ],
 )
 def test_wrong_type_or_range_names_the_column(column: str, bad: object) -> None:
