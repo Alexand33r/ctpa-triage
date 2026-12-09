@@ -58,6 +58,8 @@ class StudyGeometry:
     pixel_representation: int
     transfer_syntax_uid: str
     image_orientation: tuple[float, float, float, float, float, float]
+    patient_position: str | None
+    instance_direction: int
 
 
 @dataclass(frozen=True)
@@ -88,6 +90,8 @@ class _Slice:
     thickness: float | None
     kvp: float | None
     kernel: str | None
+    patient_position: str | None
+    instance_number: int | None
     projection: float = 0.0
 
 
@@ -138,6 +142,8 @@ def _read_slice(entry: FetchedEntry) -> _Slice:
         thickness=_optional_number(dataset, "SliceThickness", position),
         kvp=_optional_number(dataset, "KVP", position),
         kernel=_optional_kernel(dataset, position),
+        patient_position=_diagnostic_position(dataset),
+        instance_number=_diagnostic_instance_number(dataset),
     )
     samples = _integer(dataset, "SamplesPerPixel", position)
     photometric = str(_required(dataset, "PhotometricInterpretation", position)).strip()
@@ -217,6 +223,45 @@ def _optional_kernel(dataset: Dataset, position: int) -> str | None:
         return None
     parts = list(value) if isinstance(value, MultiValue) else [value]
     return "/".join(str(part) for part in parts)
+
+
+def _diagnostic_position(dataset: Dataset) -> str | None:
+    """Return PatientPosition stripped, or None when absent, empty, unreadable or not a string.
+
+    The tag is diagnostic metadata, so a malformed value never raises.
+    """
+    try:
+        value = _value(dataset, "PatientPosition", 0)
+    except DicomParseError:
+        return None
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
+
+
+def _diagnostic_instance_number(dataset: Dataset) -> int | None:
+    """Return InstanceNumber, or None when absent, empty, unreadable or not a single integer."""
+    try:
+        value = _value(dataset, "InstanceNumber", 0)
+    except DicomParseError:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        return None
+    return value
+
+
+def _instance_direction(ordered: list[_Slice]) -> int:
+    """Return +1 if InstanceNumber strictly rises along the sorted order, -1 if it strictly
+    falls and 0 otherwise."""
+    numbers = [record.instance_number for record in ordered]
+    if any(number is None for number in numbers):
+        return 0
+    steps = np.diff(np.asarray(numbers, dtype=np.int64))
+    if np.all(steps > 0):
+        return 1
+    if np.all(steps < 0):
+        return -1
+    return 0
 
 
 def _check_encoding(record: _Slice, samples: int, photometric: str, bits_allocated: int) -> None:
@@ -349,4 +394,6 @@ def _geometry(ordered: list[_Slice]) -> StudyGeometry:
         pixel_representation=first.pixel_representation,
         transfer_syntax_uid=first.transfer_syntax,
         image_orientation=(o0, o1, o2, o3, o4, o5),
+        patient_position=first.patient_position,
+        instance_direction=_instance_direction(ordered),
     )

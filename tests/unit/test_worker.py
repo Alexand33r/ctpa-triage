@@ -8,7 +8,7 @@ import os
 import queue
 import signal
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from logging.handlers import QueueHandler
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -19,8 +19,10 @@ from numpy.typing import NDArray
 
 from ctpa_triage.ingest import worker
 from ctpa_triage.ingest.errors import CrcMismatchError
+from ctpa_triage.ingest.fetch import FetchedEntry
 from ctpa_triage.ingest.index import INDEX_COLUMNS, compute_study_spans
 from ctpa_triage.ingest.outcome import FailedStage, OutcomeKind, QuarantineReason
+from ctpa_triage.ingest.volume import HuVolume, build_volume
 from ctpa_triage.ingest.worker import (
     PreflightResult,
     SlotState,
@@ -75,6 +77,8 @@ ATTRIBUTE_KEYS = {
     "transfer_syntax_uid",
     "transfer_syntax_name",
     "image_orientation",
+    "patient_position",
+    "instance_direction",
     "entry_count",
     "compressed_bytes",
 }
@@ -290,6 +294,8 @@ def test_success_stages_volume_and_run_record(
     assert result.attributes["spec_hash"] == spec_hash(SPEC)
     assert result.attributes["transfer_syntax_name"] == "Explicit VR Little Endian"
     assert result.attributes["image_orientation"] == [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    assert result.attributes["patient_position"] is None
+    assert result.attributes["instance_direction"] == 0
     assert type(result.attributes["mask_status"]) is str
     assert result.attributes["output_z_spacing_mm"] == result.attributes["z_spacing_median_mm"]
     assert result.attributes["entry_count"] == 8
@@ -375,6 +381,28 @@ def test_unexpected_error_reports_the_class_name_only(
     assert failure.outcome.reason is QuarantineReason.UNEXPECTED_ERROR
     assert failure.outcome.stage is FailedStage.DECODE
     assert (failure.error_type, failure.error_message) == ("KeyError", "KeyError")
+
+
+def test_position_and_direction_reach_the_attributes(
+    store: TrainStore, server: RangeServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def with_position(entries: Iterable[FetchedEntry]) -> HuVolume:
+        volume = build_volume(entries)
+        geometry = dataclasses.replace(
+            volume.geometry, patient_position="FFS", instance_direction=-1
+        )
+        return HuVolume(voxels=volume.voxels, geometry=geometry)
+
+    monkeypatch.setattr(worker, "build_volume", with_position)
+    task = _task(store, tmp_path)
+    result = process_study(task)
+
+    assert isinstance(result, StudySuccess)
+    assert result.attributes["patient_position"] == "FFS"
+    assert result.attributes["instance_direction"] == -1
+    stored = read_volume(task.staging_dir)
+    assert stored.attributes["patient_position"] == "FFS"
+    assert stored.attributes["instance_direction"] == -1
 
 
 def test_preprocess_failure(

@@ -428,6 +428,8 @@ def _attributes(
         "transfer_syntax_uid": geometry.transfer_syntax_uid,
         "transfer_syntax_name": UID(geometry.transfer_syntax_uid).name,
         "image_orientation": list(geometry.image_orientation),
+        "patient_position": geometry.patient_position,
+        "instance_direction": geometry.instance_direction,
         "entry_count": task.entry_count,
         "compressed_bytes": task.compressed_bytes,
     }

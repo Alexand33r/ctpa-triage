@@ -221,6 +221,13 @@ def _set_extent(position: int, delta: int) -> Callable[[dict[str, Any]], None]:
     return change
 
 
+def _drop_attribute(name: str) -> Callable[[dict[str, Any]], None]:
+    def change(document: dict[str, Any]) -> None:
+        del document["attributes"][name]
+
+    return change
+
+
 def _flip_fallback(document: dict[str, Any]) -> None:
     attributes = document["attributes"]
     attributes["is_fallback"] = not attributes["is_fallback"]
@@ -246,6 +253,15 @@ def _flip_fallback(document: dict[str, Any]) -> None:
         _set_field("shape", "8x32x32"),
         _set_extent(0, 1),
         _set_extent(1, 1),
+        _drop_attribute("patient_position"),
+        _drop_attribute("instance_direction"),
+        _set_attribute("patient_position", 5),
+        _set_attribute("patient_position", ["HFS"]),
+        _set_attribute("instance_direction", None),
+        _set_attribute("instance_direction", True),
+        _set_attribute("instance_direction", 2),
+        _set_attribute("instance_direction", -2),
+        _set_attribute("instance_direction", 1.0),
     ],
     ids=[
         "schema_version",
@@ -265,6 +281,15 @@ def _flip_fallback(document: dict[str, Any]) -> None:
         "shape_not_a_list",
         "slice_count",
         "in_plane_size",
+        "patient_position_missing",
+        "instance_direction_missing",
+        "patient_position_not_a_string",
+        "patient_position_a_list",
+        "instance_direction_null",
+        "instance_direction_bool",
+        "instance_direction_above_range",
+        "instance_direction_below_range",
+        "instance_direction_float",
     ],
 )
 def test_an_invalid_attribute(
@@ -287,6 +312,28 @@ def test_a_non_string_voxels_sha256_skips_the_voxel_comparison(
     report = _validate(ingested)
     _assert_only(report, "s0001", Defect.ATTRIBUTES_INVALID)
     assert report.manifest_out_of_date == 1
+
+
+def test_a_valid_position_and_direction_are_not_defects(
+    ingested_store: IngestedStoreFactory,
+) -> None:
+    ingested = ingested_store()
+    _edit_metadata(ingested, _set_attribute("patient_position", None))
+    _edit_metadata(ingested, _set_attribute("instance_direction", -1))
+
+    assert not _validate(ingested).has_defects
+
+
+def test_a_stale_study_without_position_and_direction_has_no_defect(
+    ingested_store: IngestedStoreFactory,
+) -> None:
+    ingested = ingested_store(stale=True)
+    _edit_metadata(ingested, _drop_attribute("patient_position"))
+    _edit_metadata(ingested, _drop_attribute("instance_direction"))
+
+    report = _validate(ingested)
+    assert not report.has_defects
+    assert report.stale == 3
 
 
 def test_a_stale_study_is_not_checked_for_the_output_size(
