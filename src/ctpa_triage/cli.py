@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import sys
 import time
 from datetime import UTC, datetime
@@ -272,6 +273,7 @@ def validate_command() -> None:
 
 EXIT_UNREADABLE = 3
 QC_TIMESTAMP_FORMAT = "%Y%m%dT%H%M%SZ"
+STUDY_ID_PATTERN = re.compile(r"^s\d{4}$")
 
 
 def _utc_now() -> datetime:
@@ -286,6 +288,13 @@ def qc_command(
             help="Render the done studies with this mask status, in any stage. Repeatable.",
         ),
     ] = None,
+    study_id: Annotated[
+        list[str] | None,
+        typer.Option(
+            help="Render the done study with this id (s####), in any stage. Repeatable. "
+            "Exclusive with --mask-status.",
+        ),
+    ] = None,
 ) -> None:
     """Write a visual QC sheet of stored lung crops under the data directory.
 
@@ -294,12 +303,22 @@ def qc_command(
     ``<data_dir>/rspect/derived/qc/stage1-<UTC timestamp>/``. With it, the studies are the done
     studies of any stage with one of the given mask statuses, and the output goes to
     ``<data_dir>/rspect/derived/qc/mask-<statuses sorted, joined by "-">-<UTC timestamp>/``. The
-    sheet is derived data: it stays under the data directory. Prints the output path and the
+    sheet is derived data: it stays under the data directory. With ``--study-id`` the studies are
+    the done studies with those ids, in any stage, and the output goes to
+    ``<data_dir>/rspect/derived/qc/ids-<n>-<UTC timestamp>/`` with n the number of distinct ids.
+    An id that is not done or not in the manifest is reported as ``<study_id>: not found`` on
+    stderr. ``--study-id`` and ``--mask-status`` cannot be combined. Prints the output path and the
     counts per section on stdout and one line per unreadable study on stderr. The exit code is 0
     when every study rendered, 1 when settings are invalid, the store or manifest is missing or
-    the output directory exists, 3 with at least one unreadable study, 4 on an unexpected error
-    and 5 when another process holds the store lock.
+    the output directory exists or every given study id is not found, 2 on a usage error, 3 with
+    at least one unreadable study, 4 on an unexpected error and 5 when another process holds the
+    store lock.
     """
+    if study_id and mask_status:
+        raise typer.BadParameter("--study-id and --mask-status cannot be combined.")
+    bad_ids = [value for value in study_id or [] if not STUDY_ID_PATTERN.fullmatch(value)]
+    if bad_ids:
+        raise typer.BadParameter("--study-id must match s followed by four digits.")
     try:
         settings = Settings()
     except ValidationError as error:
@@ -312,7 +331,13 @@ def qc_command(
         raise _fail("Manifest not found. Run ingest first.")
     started = _utc_now()
     mask_statuses = frozenset(mask_status) if mask_status else None
-    prefix = "stage1" if mask_statuses is None else f"mask-{'-'.join(sorted(mask_statuses))}"
+    study_ids = frozenset(study_id) if study_id else None
+    if study_ids is not None:
+        prefix = f"ids-{len(study_ids)}"
+    elif mask_statuses is not None:
+        prefix = f"mask-{'-'.join(sorted(mask_statuses))}"
+    else:
+        prefix = "stage1"
     out_dir = (
         settings.data_dir
         / "rspect"
@@ -332,7 +357,11 @@ def qc_command(
                 if not out_dir.exists():
                     out_dir.mkdir(parents=True)
                     report = build_qc_sheet(
-                        layout, out_dir, generated_at=started, mask_statuses=mask_statuses
+                        layout,
+                        out_dir,
+                        generated_at=started,
+                        mask_statuses=mask_statuses,
+                        study_ids=study_ids,
                     )
             finally:
                 os.close(lock)
@@ -350,6 +379,10 @@ def qc_command(
     typer.echo("Studies per section:")
     for (status, group), count in report.section_counts.items():
         typer.echo(f"  {status}, {group}: {count}")
-    for study_id in report.unreadable:
-        typer.echo(f"{study_id}: unreadable", err=True)
+    for unreadable_id in report.unreadable:
+        typer.echo(f"{unreadable_id}: unreadable", err=True)
+    for missing_id in report.missing:
+        typer.echo(f"{missing_id}: not found", err=True)
+    if study_ids is not None and len(report.missing) == len(study_ids):
+        raise typer.Exit(code=1)
     raise typer.Exit(code=EXIT_UNREADABLE if report.unreadable else EXIT_CLEAN)

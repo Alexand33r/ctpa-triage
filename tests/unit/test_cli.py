@@ -1011,3 +1011,68 @@ def test_qc_with_an_invalid_mask_status_exits_2_and_creates_nothing(
     assert result.exit_code == 2
     assert result.stdout == ""
     assert not (data_dir / "rspect" / "derived" / "qc").exists()
+
+
+def test_qc_study_id_selects_studies_and_reports_the_missing_on_stderr(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    ingested_store()
+    data_dir = configure_valid(monkeypatch, tmp_path)
+    fix_qc_time(monkeypatch)
+
+    result = CliRunner().invoke(
+        app, ["ingest", "qc", "--study-id", "s0001", "--study-id", "s0001", "--study-id", "s0077"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr == "s0077: not found\n"
+    lines = result.stdout.splitlines()
+    assert lines[0] == "QC sheet: rspect/derived/qc/ids-2-20261124T103005Z/"
+    assert lines[1] == "Studies rendered: 1"
+    page = (data_dir / lines[0].removeprefix("QC sheet: ") / "index.html").read_text()
+    assert "<h1>QC sheet: selected studies (2)</h1>" in page
+
+
+def test_qc_study_id_with_every_id_missing_exits_1(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    ingested_store()
+    configure_valid(monkeypatch, tmp_path)
+
+    result = CliRunner().invoke(app, ["ingest", "qc", "--study-id", "s0077", "--study-id", "s0078"])
+
+    assert result.exit_code == 1
+    assert result.stderr == "s0077: not found\ns0078: not found\n"
+    assert result.stdout.splitlines()[1] == "Studies rendered: 0"
+
+
+@pytest.mark.parametrize("value", ["0001", "s001", "s00001", "S0001", "s0001 ", "s000a"])
+def test_qc_with_an_invalid_study_id_exits_2_and_creates_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    ingested_store: IngestedStoreFactory,
+    value: str,
+) -> None:
+    ingested_store()
+    data_dir = configure_valid(monkeypatch, tmp_path)
+
+    result = CliRunner().invoke(app, ["ingest", "qc", "--study-id", "s0000", "--study-id", value])
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert not (data_dir / "rspect" / "derived" / "qc").exists()
+
+
+def test_qc_with_study_id_and_mask_status_exits_2_and_creates_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    ingested_store()
+    data_dir = configure_valid(monkeypatch, tmp_path)
+
+    result = CliRunner().invoke(
+        app, ["ingest", "qc", "--study-id", "s0000", "--mask-status", "narrow"]
+    )
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert not (data_dir / "rspect" / "derived" / "qc").exists()
