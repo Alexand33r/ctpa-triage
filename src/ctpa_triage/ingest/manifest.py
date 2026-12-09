@@ -73,6 +73,7 @@ _COLUMNS: tuple[tuple[str, pa.DataType], ...] = (
     ("image_orientation", pa.list_(_F64, _ORIENTATION_LENGTH)),
     ("patient_position", _STR),
     ("instance_direction", _I8),
+    ("inplane_rot180", _BOOL),
     ("convolution_kernel", _STR),
     ("bits_stored", _I8),
     ("pixel_representation", _I8),

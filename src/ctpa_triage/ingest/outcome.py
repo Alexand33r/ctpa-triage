@@ -26,6 +26,7 @@ from ctpa_triage.ingest.errors import (
     ShortBodyError,
     StudySetMismatchError,
     UnsupportedCompressionError,
+    UnsupportedOrientationError,
     UnsupportedPixelEncodingError,
 )
 from ctpa_triage.store.volume_store import StoreError
@@ -60,6 +61,7 @@ class QuarantineReason(StrEnum):
     DICOM_PARSE = "dicom_parse"
     PIXEL_ENCODING = "pixel_encoding"
     SLICE_GEOMETRY = "slice_geometry"
+    UNSUPPORTED_ORIENTATION = "unsupported_orientation"
     HU_RANGE = "hu_range"
     PREPROCESS_ERROR = "preprocess_error"
     WORKER_CRASH = "worker_crash"
@@ -119,6 +121,10 @@ _OUTCOMES: dict[type[BaseException], _Row] = {
     DicomParseError: (OutcomeKind.QUARANTINE, QuarantineReason.DICOM_PARSE),
     UnsupportedPixelEncodingError: (OutcomeKind.QUARANTINE, QuarantineReason.PIXEL_ENCODING),
     InconsistentSliceGeometryError: (OutcomeKind.QUARANTINE, QuarantineReason.SLICE_GEOMETRY),
+    UnsupportedOrientationError: (
+        OutcomeKind.QUARANTINE,
+        QuarantineReason.UNSUPPORTED_ORIENTATION,
+    ),
     HuRangeError: (OutcomeKind.QUARANTINE, QuarantineReason.HU_RANGE),
     BrokenProcessPool: (OutcomeKind.QUARANTINE, QuarantineReason.WORKER_CRASH),
 }

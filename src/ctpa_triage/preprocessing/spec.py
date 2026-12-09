@@ -40,6 +40,7 @@ class PreprocessSpec:
     interpolation_order: int = 1
     min_lung_volume_ml: float = 500.0
     max_lung_volume_ml: float = 10000.0
+    orientation_atol: float = 0.05
 
     def __post_init__(self) -> None:
         """Reject inconsistent values with a ValueError that names the field."""
@@ -73,6 +74,8 @@ class PreprocessSpec:
                 f"min_lung_volume_ml ({self.min_lung_volume_ml}) and max_lung_volume_ml "
                 f"({self.max_lung_volume_ml}) must satisfy 0 < min < max"
             )
+        if not 0 < self.orientation_atol < 1:
+            raise ValueError(f"orientation_atol must be in (0, 1), got {self.orientation_atol}")
 
 
 def spec_hash(spec: PreprocessSpec) -> str:

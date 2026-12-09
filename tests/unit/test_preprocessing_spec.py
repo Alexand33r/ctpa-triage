@@ -8,7 +8,7 @@ import pytest
 
 from ctpa_triage.preprocessing.spec import DEFAULT_SPEC, PreprocessSpec, spec_hash
 
-DEFAULT_HASH = "f6549512bdc9fdb04839e2796f58b29217c35b306b054e90effc87ad30b01196"
+DEFAULT_HASH = "d4a0ee1c1083e46ca47d6ffadb7164dda650e7305343c18bea33ff7bedd12112"
 
 CHANGED_VALUES: dict[str, Any] = {
     "version": "v4",
@@ -28,6 +28,7 @@ CHANGED_VALUES: dict[str, Any] = {
     "interpolation_order": 3,
     "min_lung_volume_ml": 400.0,
     "max_lung_volume_ml": 9000.0,
+    "orientation_atol": 0.1,
 }
 
 
@@ -56,6 +57,7 @@ def test_default_spec_values() -> None:
         "interpolation_order": 1,
         "min_lung_volume_ml": 500.0,
         "max_lung_volume_ml": 10000.0,
+        "orientation_atol": 0.05,
     }
 
 
@@ -111,6 +113,9 @@ def test_spec_is_frozen() -> None:
         ({"min_lung_volume_ml": 10000.0}, "min_lung_volume_ml.*max_lung_volume_ml"),
         ({"max_lung_volume_ml": 499.0}, "min_lung_volume_ml.*max_lung_volume_ml"),
         ({"max_lung_volume_ml": math.nan}, "min_lung_volume_ml.*max_lung_volume_ml"),
+        ({"orientation_atol": 0.0}, "orientation_atol"),
+        ({"orientation_atol": 1.0}, "orientation_atol"),
+        ({"orientation_atol": math.nan}, "orientation_atol"),
     ],
 )
 def test_invalid_values_raise_naming_the_field(changes: dict[str, Any], field_name: str) -> None:

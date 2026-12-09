@@ -139,6 +139,7 @@ _ATTRIBUTE_COLUMNS = (
     "image_orientation",
     "patient_position",
     "instance_direction",
+    "inplane_rot180",
     "convolution_kernel",
     "bits_stored",
     "pixel_representation",

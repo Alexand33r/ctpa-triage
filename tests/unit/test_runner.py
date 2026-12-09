@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import fcntl
+import io
 import itertools
 import json
 import logging
@@ -21,6 +22,7 @@ from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
+import pydicom
 import pytest
 from numpy.typing import NDArray
 from pydantic import SecretStr
@@ -457,6 +459,7 @@ def test_a_complete_run_publishes_every_study_and_writes_the_manifest(
     assert row["image_orientation"] == [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
     assert row["patient_position"] is None
     assert row["instance_direction"] == 0
+    assert row["inplane_rot180"] is False
     assert row["study_attempts"] == 1
     assert row["crc_verified_entries"] == 8
     assert row["quarantine_reason"] is None
@@ -700,6 +703,10 @@ def _assert_quarantined(
             lambda make: make(1, transfer_syntax="lossy_placeholder"),
         ),
         (QuarantineReason.SLICE_GEOMETRY, lambda make: make(1)[:1]),
+        (
+            QuarantineReason.UNSUPPORTED_ORIENTATION,
+            lambda make: [_rewrite(s, ImageOrientationPatient=[0, 1, 0, 1, 0, 0]) for s in make(1)],
+        ),
         (QuarantineReason.HU_RANGE, lambda make: make(1, slope=1000.0)),
     ],
 )
@@ -715,6 +722,48 @@ def test_decode_reasons_quarantine(
     record = _assert_quarantined(store, result, "s0001", reason, FailedStage.DECODE)
     assert record["study_key"] == store.keys[1]
     assert _row(store, "s0000")["state"] == "done"
+
+
+def _rewrite(data: bytes, **tags: object) -> bytes:
+    """Read a synthetic slice, set tags and save it again."""
+    dataset = pydicom.dcmread(io.BytesIO(data))
+    for keyword, value in tags.items():
+        setattr(dataset, keyword, value)
+    buffer = io.BytesIO()
+    dataset.save_as(buffer, enforce_file_format=True)
+    return buffer.getvalue()
+
+
+def test_a_rotated_study_is_stored_like_its_standard_twin(
+    train_store: TrainStoreFactory,
+    phantom_study: PhantomStudyFactory,
+    serve: Callable[[TrainStore], RangeServer],
+) -> None:
+    """The second study is the first one scanned upside down in-plane, so both store the same
+    voxels. It also carries a patient position and falling instance numbers."""
+    standard = phantom_study(0)
+    rotated = [
+        _rewrite(
+            data,
+            PixelData=pydicom.dcmread(io.BytesIO(data)).pixel_array[::-1, ::-1].tobytes(),
+            ImageOrientationPatient=[-1, 0, 0, 0, -1, 0],
+            PatientPosition="FFS",
+            InstanceNumber=len(standard) - i,
+        )
+        for i, data in enumerate(standard)
+    ]
+    store = train_store([standard, rotated])
+    assert _run(store, serve(store)).exit_code == 0
+
+    twin, row = _row(store, "s0000"), _row(store, "s0001")
+    assert (twin["inplane_rot180"], row["inplane_rot180"]) == (False, True)
+    assert row["voxels_sha256"] == twin["voxels_sha256"]
+    assert row["image_orientation"] == [-1.0, 0.0, 0.0, 0.0, -1.0, 0.0]
+    assert (row["patient_position"], row["instance_direction"]) == ("FFS", -1)
+    document = json.loads(
+        (_layout(store).study_dir("s0001") / "volume.zarr" / "zarr.json").read_text()
+    )
+    assert document["attributes"]["inplane_rot180"] is True
 
 
 def _break_header(store: TrainStore, server: RangeServer) -> None:
@@ -772,7 +821,7 @@ def test_preprocess_error_quarantines(
 def test_unexpected_error_quarantines(
     store: TrainStore, server: RangeServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def broken(entries: object) -> None:
+    def broken(entries: object, spec: object) -> None:
         raise KeyError("value from the dataset")
 
     monkeypatch.setattr(worker, "build_volume", broken)
