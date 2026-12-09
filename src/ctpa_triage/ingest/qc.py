@@ -109,7 +109,9 @@ def orthogonal_views(
     the slice normal, the cross product of the row and column direction cosines. For
     ``ImageOrientationPatient`` ``[1, 0, 0, 0, 1, 0]`` the normal is +z of the patient
     coordinate system, which points towards the head, so slice index 0 is inferior and the last
-    slice is superior. Both side views are therefore flipped along z to put superior at the top.
+    slice is superior. The RSPECT studies on the z-flip list are upside down in the source and are
+    reversed at ingest, so this holds for every current study. Both side views are therefore
+    flipped along z to put superior at the top.
 
     The side views are resampled along z only, by nearest-neighbour index mapping, to the physical
     aspect ratio: the height is ``round(n * z_spacing / in-plane spacing)`` with the column

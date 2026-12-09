@@ -28,6 +28,7 @@ import pyarrow.parquet as pq
 
 from ctpa_triage.ingest.manifest import MANIFEST_SCHEMA
 from ctpa_triage.ingest.outcome import StudyState
+from ctpa_triage.ingest.rspect_corrections import load_z_flip_list
 from ctpa_triage.ingest.runner import PROGRESS_SECONDS, load_quarantine_record
 from ctpa_triage.ingest.worker import RUN_RECORD_FILENAME
 from ctpa_triage.preprocessing.masks import MaskStatus
@@ -74,6 +75,7 @@ class Defect(StrEnum):
     VOXELS_UNREADABLE = "voxels_unreadable"
     VOXELS_MISMATCH = "voxels_mismatch"
     RECORD_INVALID = "record_invalid"
+    Z_FLIP_MISMATCH = "z_flip_mismatch"
 
 
 class ManifestState(StrEnum):
@@ -91,7 +93,8 @@ class ValidationReport:
     ``study_defects`` holds only studies with a defect, by sorted study id, each with a sorted
     tuple of defects. ``defect_counts`` holds the number of studies per defect, zero included.
     ``manifest_out_of_date`` is the number of studies whose manifest row disagrees with disk; it
-    and ``not_in_manifest`` are zero unless ``manifest_state`` is ``ok``.
+    and ``not_in_manifest`` are zero unless ``manifest_state`` is ``ok``. ``z_flip_not_current`` is
+    the number of ids on the z-flip list that are not current studies.
     """
 
     study_defects: Mapping[str, tuple[Defect, ...]]
@@ -105,6 +108,7 @@ class ValidationReport:
     manifest_state: ManifestState
     manifest_out_of_date: int
     unexpected_entries: int
+    z_flip_not_current: int
     defect_counts: Mapping[Defect, int]
 
     @property
@@ -140,6 +144,7 @@ def validate_store(
         OSError: ``studies/`` does not exist or cannot be listed.
     """
     hashes = (spec_hash(preprocess_spec), store_spec_hash(store_spec))
+    z_flip_ids = load_z_flip_list().ids
     study_ids: list[str] = []
     unexpected = 0
     for child in sorted(layout.studies_dir.iterdir()):
@@ -152,7 +157,10 @@ def validate_store(
     last = clock()
     for checked, study_id in enumerate(study_ids, start=1):
         studies[study_id] = _check_study(
-            layout.study_dir(study_id), hashes, preprocess_spec.output_size
+            layout.study_dir(study_id),
+            hashes,
+            preprocess_spec.output_size,
+            listed=study_id in z_flip_ids,
         )
         if progress is not None:
             now = clock()
@@ -181,6 +189,9 @@ def validate_store(
         manifest_state=manifest_state,
         manifest_out_of_date=out_of_date,
         unexpected_entries=unexpected + stray,
+        z_flip_not_current=sum(
+            study_id not in studies or not studies[study_id].current for study_id in z_flip_ids
+        ),
         defect_counts={
             defect: sum(defect in found for found in study_defects.values()) for defect in Defect
         },
@@ -206,6 +217,7 @@ def count_lines(report: ValidationReport) -> list[str]:
         f"{report.manifest_out_of_date:,}",
         f"Published studies not in the manifest: {report.not_in_manifest:,}",
         f"Unexpected entries: {report.unexpected_entries:,}",
+        f"Listed z-flip studies that are not current: {report.z_flip_not_current:,}",
         "Studies per defect:",
     ]
     lines.extend(f"  {defect}: {count:,}" for defect, count in report.defect_counts.items())
@@ -230,9 +242,11 @@ def _read_object(path: Path) -> dict[str, Any] | None:
     return document if isinstance(document, dict) else None
 
 
-def _check_study(directory: Path, hashes: tuple[str, str], output_size: int) -> _Study:
+def _check_study(
+    directory: Path, hashes: tuple[str, str], output_size: int, *, listed: bool
+) -> _Study:
     """Run the checks of one study directory. A check whose input failed an earlier one is
-    skipped."""
+    skipped. ``listed`` tells whether the study is on the z-flip list."""
     study = _Study()
     volume = directory / VOLUME_DIRNAME
     shard = volume.joinpath(*SHARD_PATH)
@@ -257,6 +271,8 @@ def _check_study(directory: Path, hashes: tuple[str, str], output_size: int) -> 
     size = output_size if study.current else None
     if not _attributes_valid(document, attributes, directory.name, size):
         study.defects.add(Defect.ATTRIBUTES_INVALID)
+    if study.current and _z_flip_mismatch(attributes, listed):
+        study.defects.add(Defect.Z_FLIP_MISMATCH)
     if study.shard_bytes is not None:
         study.defects.update(_check_voxels(directory, attributes.get("voxels_sha256")))
     return study
@@ -292,8 +308,8 @@ def _attributes_valid(
 
 
 def _orientation_valid(attributes: dict[str, Any]) -> bool:
-    """Require ``patient_position`` as a string or null, ``instance_direction`` in -1, 0, 1 and
-    ``inplane_rot180`` as a bool."""
+    """Require ``patient_position`` as a string or null, ``instance_direction`` in -1, 0, 1, and
+    ``inplane_rot180`` and ``z_flipped`` as bools."""
     if "patient_position" not in attributes or "instance_direction" not in attributes:
         return False
     position = attributes["patient_position"]
@@ -303,7 +319,22 @@ def _orientation_valid(attributes: dict[str, Any]) -> bool:
         and _is_int(direction)
         and direction in (-1, 0, 1)
         and isinstance(attributes.get("inplane_rot180"), bool)
+        and isinstance(attributes.get("z_flipped"), bool)
     )
+
+
+def _z_flip_mismatch(attributes: dict[str, Any], listed: bool) -> bool:
+    """True when the study's flip or its source headers disagree with the z-flip list.
+
+    The listed studies are exactly the HFS studies with convolution kernel ``B``, so the header
+    comparison catches a wrong or incomplete list. A ``z_flipped`` that is not a bool is an
+    attribute defect and is not compared.
+    """
+    flipped = attributes.get("z_flipped")
+    upside_down = (
+        attributes.get("patient_position") == "HFS" and attributes.get("convolution_kernel") == "B"
+    )
+    return (isinstance(flipped, bool) and flipped != listed) or upside_down != listed
 
 
 def _hash_of_store_spec(value: object) -> str | None:

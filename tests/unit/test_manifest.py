@@ -54,6 +54,7 @@ EXPECTED_TYPES: dict[str, str] = {
     "patient_position": "string",
     "instance_direction": "int8",
     "inplane_rot180": "bool",
+    "z_flipped": "bool",
     "convolution_kernel": "string",
     "bits_stored": "int8",
     "pixel_representation": "int8",
@@ -186,6 +187,7 @@ def test_round_trip_with_all_optional_columns_null(tmp_path: Path) -> None:
     assert read["patient_position"].null_count == 3
     assert read["instance_direction"].null_count == 3
     assert read["inplane_rot180"].null_count == 3
+    assert read["z_flipped"].null_count == 3
     assert read["completed_at"].null_count == 3
     assert read["spec_hash"].to_pylist() == ["a", None, None]
 
@@ -301,6 +303,7 @@ def test_orientation_tuple_is_accepted() -> None:
         ("image_orientation", ["a"] * 6),
         ("instance_direction", 300),
         ("inplane_rot180", "x"),
+        ("z_flipped", "x"),
         ("patient_position", 5),
     ],
 )

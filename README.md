@@ -70,7 +70,7 @@ The command reads the store only. It never reads the archive, the index, `train.
 
 It checks:
 
-- Every directory under `store/studies/`. `zarr.json` must parse and carry the spec hashes, and the shard file must exist. `run.json` must be a JSON object. The attributes must agree with the directory name, the store spec, the mask status, and the stored shape and dtype. For a current study they must also carry `patient_position` (a string or null), `instance_direction` (-1, 0 or 1) and `inplane_rot180` (a boolean). The voxels must decode, and their sha256 must equal `voxels_sha256`. This last check is the only one that finds a shard damaged by a power loss.
+- Every directory under `store/studies/`. `zarr.json` must parse and carry the spec hashes, and the shard file must exist. `run.json` must be a JSON object. The attributes must agree with the directory name, the store spec, the mask status, and the stored shape and dtype. For a current study they must also carry `patient_position` (a string or null), `instance_direction` (-1, 0 or 1), and `inplane_rot180` and `z_flipped` (booleans). The voxels must decode, and their sha256 must equal `voxels_sha256`. This last check is the only one that finds a shard damaged by a power loss.
 - Every quarantine record under `store/quarantine/`.
 - `store/manifest.parquet` against the studies on disk. Its findings are reported on stdout and are never defects, because the manifest is a snapshot that every run rebuilds at its start and exit. After a kill it is legitimately out of date.
 
@@ -85,6 +85,7 @@ Defects:
 | `voxels_unreadable` | The voxels do not decode. |
 | `voxels_mismatch` | The voxels decode, but their sha256 differs from `voxels_sha256`. |
 | `record_invalid` | A quarantine record is unreadable or names another study. |
+| `z_flip_mismatch` | A current study disagrees with the packaged list of studies whose z axis ingestion reverses: `z_flipped` differs from the list, or a listed study is not HFS with convolution kernel `B`, or an unlisted one is. |
 
 These findings are counted but are not defects, and they keep exit code 0:
 
@@ -94,7 +95,8 @@ These findings are counted but are not defects, and they keep exit code 0:
 - the manifest state, `ok`, `missing` or `unreadable` (it cannot be read with the expected schema), rebuilt by the next run;
 - studies the manifest is out of date for: a done row disagrees with the study on disk, or the row of a current study without defects is not done. The next run rebuilds the manifest. The count is 0 unless the state is `ok`;
 - published studies outside the manifest, which lie outside the last run's subset;
-- unexpected entries, which are counted but never named.
+- unexpected entries, which are counted but never named;
+- studies on the z-flip list that are not current. On a store that holds only part of the dataset, such as stage 1, most of the 43 listed studies are counted here.
 
 stderr gets one progress line every 30 seconds, `validate: N of M studies checked`. Then it gets one line per defective study, `<study_id>: <defect>, <defect>`. stdout holds counts only, with no study ids or study keys, so it can be redirected into a report file.
 

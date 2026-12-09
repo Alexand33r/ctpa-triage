@@ -11,6 +11,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from ctpa_triage.ingest import validate
+from ctpa_triage.ingest.rspect_corrections import StudyIdList
 from ctpa_triage.ingest.validate import (
     Defect,
     ManifestState,
@@ -265,6 +267,9 @@ def _flip_fallback(document: dict[str, Any]) -> None:
         _drop_attribute("inplane_rot180"),
         _set_attribute("inplane_rot180", None),
         _set_attribute("inplane_rot180", 1),
+        _drop_attribute("z_flipped"),
+        _set_attribute("z_flipped", None),
+        _set_attribute("z_flipped", 0),
     ],
     ids=[
         "schema_version",
@@ -296,6 +301,9 @@ def _flip_fallback(document: dict[str, Any]) -> None:
         "inplane_rot180_missing",
         "inplane_rot180_null",
         "inplane_rot180_int",
+        "z_flipped_missing",
+        "z_flipped_null",
+        "z_flipped_int",
     ],
 )
 def test_an_invalid_attribute(
@@ -338,10 +346,116 @@ def test_a_stale_study_without_position_and_direction_has_no_defect(
     _edit_metadata(ingested, _drop_attribute("patient_position"))
     _edit_metadata(ingested, _drop_attribute("instance_direction"))
     _edit_metadata(ingested, _drop_attribute("inplane_rot180"))
+    _edit_metadata(ingested, _drop_attribute("z_flipped"))
 
     report = _validate(ingested)
     assert not report.has_defects
     assert report.stale == 3
+
+
+def _list_studies(monkeypatch: pytest.MonkeyPatch, *study_ids: str) -> list[None]:
+    """Replace the z-flip list. The returned list grows by one item per load."""
+    loads: list[None] = []
+
+    def load() -> StudyIdList:
+        loads.append(None)
+        return StudyIdList(frozenset(study_ids), "0" * 64)
+
+    monkeypatch.setattr(validate, "load_z_flip_list", load)
+    return loads
+
+
+def _set_headers(ingested: IngestedStore, position: str, kernel: str, flipped: bool) -> None:
+    _edit_metadata(ingested, _set_attribute("patient_position", position))
+    _edit_metadata(ingested, _set_attribute("convolution_kernel", kernel))
+    _edit_metadata(ingested, _set_attribute("z_flipped", flipped))
+
+
+@pytest.mark.parametrize(
+    ("listed", "position", "kernel", "flipped"),
+    [
+        (True, "HFS", "B", False),
+        (False, "FFS", "B", True),
+        (False, "HFS", "B", False),
+        (True, "HFS", "STANDARD", True),
+        (True, "FFS", "B", True),
+    ],
+    ids=[
+        "listed_not_flipped",
+        "flipped_not_listed",
+        "upside_down_headers_not_listed",
+        "listed_with_another_kernel",
+        "listed_with_another_position",
+    ],
+)
+def test_a_study_that_disagrees_with_the_z_flip_list(
+    ingested_store: IngestedStoreFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    listed: bool,
+    position: str,
+    kernel: str,
+    flipped: bool,
+) -> None:
+    ingested = ingested_store()
+    _set_headers(ingested, position, kernel, flipped)
+    _list_studies(monkeypatch, *(["s0001"] if listed else []))
+
+    _assert_only(_validate(ingested), "s0001", Defect.Z_FLIP_MISMATCH)
+
+
+@pytest.mark.parametrize(
+    ("listed", "position", "kernel", "flipped"),
+    [
+        (True, "HFS", "B", True),
+        (False, "HFS", "STANDARD", False),
+        (False, "HFS", "B/LUNG", False),
+        (False, "FFS", "B", False),
+    ],
+    ids=["listed_and_flipped", "another_kernel", "kernel_not_exactly_b", "another_position"],
+)
+def test_a_study_that_agrees_with_the_z_flip_list(
+    ingested_store: IngestedStoreFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    listed: bool,
+    position: str,
+    kernel: str,
+    flipped: bool,
+) -> None:
+    ingested = ingested_store()
+    _set_headers(ingested, position, kernel, flipped)
+    _list_studies(monkeypatch, *(["s0001"] if listed else []))
+
+    assert not _validate(ingested).has_defects
+
+
+def test_a_stale_study_is_not_compared_with_the_z_flip_list(
+    ingested_store: IngestedStoreFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ingested = ingested_store(stale=True)
+    _list_studies(monkeypatch, "s0001")
+
+    report = _validate(ingested)
+    assert not report.has_defects
+    assert report.z_flip_not_current == 1
+
+
+def test_listed_studies_that_are_not_current_are_counted(
+    ingested_store: IngestedStoreFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """s0001 is current, s0002 is made stale, and the other two are not in the store."""
+    ingested = ingested_store()
+    _set_headers(ingested, "HFS", "B", True)
+    path = _metadata(ingested, "s0002")
+    document = json.loads(path.read_text())
+    document["attributes"]["spec_hash"] = "0" * 64
+    path.write_text(json.dumps(document))
+    loads = _list_studies(monkeypatch, "s0001", "s0002", "s0784", "s1073")
+
+    report = _validate(ingested)
+    assert not report.has_defects
+    assert report.z_flip_not_current == 3
+    assert "Listed z-flip studies that are not current: 3" in count_lines(report)
+    assert len(loads) == 1
 
 
 def test_a_stale_study_is_not_checked_for_the_output_size(

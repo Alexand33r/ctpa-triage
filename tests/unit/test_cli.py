@@ -505,6 +505,7 @@ def fake_report(
         manifest_state=ManifestState.OK,
         manifest_out_of_date=0,
         unexpected_entries=0,
+        z_flip_not_current=0,
         defect_counts={
             defect: sum(defect in defects for defects in found.values()) for defect in Defect
         },
@@ -592,6 +593,29 @@ def test_validate_counts_that_are_not_defects_exit_0(
     ):
         assert line in result.stdout
     assert "notes" not in result.output
+
+
+def test_validate_a_z_flip_mismatch_exits_3(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    ingested = ingested_store()
+    configure_valid(monkeypatch, tmp_path)
+    layout = StoreLayout.at(ingested.train.data_dir)
+    path = layout.study_dir("s0001") / "volume.zarr" / "zarr.json"
+    document = json.loads(path.read_text())
+    document["attributes"]["z_flipped"] = True
+    path.write_text(json.dumps(document))
+    monkeypatch.setattr(
+        "ctpa_triage.cli.validate_store",
+        functools.partial(validate_store, preprocess_spec=ingested.spec),
+    )
+
+    result = validate_cli()
+
+    assert result.exit_code == 3, result.output
+    assert "s0001: z_flip_mismatch" in result.stderr
+    assert "  z_flip_mismatch: 1" in result.stdout
+    assert "Listed z-flip studies that are not current: 43" in result.stdout
 
 
 def _mark_all_pending(path: Path) -> None:

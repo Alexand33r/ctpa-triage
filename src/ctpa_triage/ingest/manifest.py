@@ -74,6 +74,7 @@ _COLUMNS: tuple[tuple[str, pa.DataType], ...] = (
     ("patient_position", _STR),
     ("instance_direction", _I8),
     ("inplane_rot180", _BOOL),
+    ("z_flipped", _BOOL),
     ("convolution_kernel", _STR),
     ("bits_stored", _I8),
     ("pixel_representation", _I8),
