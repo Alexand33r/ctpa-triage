@@ -55,7 +55,7 @@ from ctpa_triage.ingest.outcome import (
     classify,
     retry_policy_allows,
 )
-from ctpa_triage.ingest.rspect_corrections import load_z_flip_list
+from ctpa_triage.ingest.rspect_corrections import load_non_chest_list, load_z_flip_list
 from ctpa_triage.ingest.subset import (
     LABEL_COLUMNS,
     STUDY_COLUMN,
@@ -402,7 +402,7 @@ class _Inputs:
 
 
 def _load_inputs(config: RunConfig) -> _Inputs:
-    """Load the z-flip list, index, labels and selection, and build the studies of the subset.
+    """Load the z-flip and non-chest lists, index, labels and selection, and build the studies.
 
     Raises:
         ZFlipListMismatchError: the packaged z-flip list is not the one the spec pins.
@@ -435,6 +435,7 @@ def _load_inputs(config: RunConfig) -> _Inputs:
     )
     terciles = assign_terciles(spans).to_dict()
     selected = _check_selection(pd.read_parquet(selection_path), spans)
+    non_chest = load_non_chest_list().ids
 
     studies: list[_Study] = []
     unlabelled = 0
@@ -455,15 +456,17 @@ def _load_inputs(config: RunConfig) -> _Inputs:
         if key not in groups:
             unlabelled += 1
             continue
+        study_id = format_study_id(rank)
         labels: dict[str, object] = {
             "group": groups[key],
             **{name: bool(flags[key][name]) for name in LABEL_COLUMNS},
             "size_tercile": int(terciles[key]),
             "in_stage1": in_stage1,
+            "non_chest": study_id in non_chest,
         }
         studies.append(
             _Study(
-                study_id=format_study_id(rank),
+                study_id=study_id,
                 study_key=key,
                 study_index=rank,
                 start_offset=int(start),

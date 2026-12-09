@@ -36,6 +36,7 @@ EXPECTED_TYPES: dict[str, str] = {
     "central_pe": "bool",
     "size_tercile": "int8",
     "in_stage1": "bool",
+    "non_chest": "bool",
     "entry_count": "int32",
     "compressed_bytes": "int64",
     "fetched_bytes": "int64",

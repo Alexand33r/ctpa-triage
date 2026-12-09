@@ -2,7 +2,11 @@ import hashlib
 
 import pytest
 
-from ctpa_triage.ingest.rspect_corrections import load_z_flip_list, parse_study_ids
+from ctpa_triage.ingest.rspect_corrections import (
+    load_non_chest_list,
+    load_z_flip_list,
+    parse_study_ids,
+)
 from ctpa_triage.preprocessing.spec import DEFAULT_SPEC
 
 
@@ -56,3 +60,7 @@ def test_the_packaged_z_flip_list_is_the_one_the_spec_pins() -> None:
     packaged = load_z_flip_list()
     assert len(packaged.ids) == 43
     assert packaged.sha256 == DEFAULT_SPEC.z_flip_list_sha256
+
+
+def test_the_packaged_non_chest_list() -> None:
+    assert load_non_chest_list().ids == {"s0707", "s5011", "s5031"}

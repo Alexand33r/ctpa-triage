@@ -1,7 +1,8 @@
 """Explicit per-study corrections of the RSPECT dataset.
 
-A correction is a packaged list of study ids, not a rule on DICOM headers. Its sha256 is pinned in
-the preprocessing spec, so a changed list changes the spec hash and every study is redone.
+A correction is a packaged list of study ids, not a rule on DICOM headers. The z-flip list's sha256
+is pinned in the preprocessing spec, so a changed list changes the spec hash and every study is
+redone. The non-chest list is not pinned: it is a manifest label and changes no stored voxels.
 """
 
 import hashlib
@@ -47,5 +48,14 @@ def parse_study_ids(data: bytes) -> StudyIdList:
 
 def load_z_flip_list() -> StudyIdList:
     """Return the RSPECT studies that are stored upside down along z in the source archive."""
-    path = resources.files("ctpa_triage.ingest") / "study_lists" / "rspect_z_flip.txt"
+    return _load_list("rspect_z_flip.txt")
+
+
+def load_non_chest_list() -> StudyIdList:
+    """Return the RSPECT studies that do not show a chest."""
+    return _load_list("rspect_non_chest.txt")
+
+
+def _load_list(filename: str) -> StudyIdList:
+    path = resources.files("ctpa_triage.ingest") / "study_lists" / filename
     return parse_study_ids(path.read_bytes())

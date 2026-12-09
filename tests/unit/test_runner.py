@@ -806,6 +806,23 @@ def _break_size(store: TrainStore, server: RangeServer) -> None:
     index.to_parquet(store.index_path, index=False)
 
 
+def test_non_chest_is_flagged_for_pending_done_and_quarantined_studies(
+    store: TrainStore, server: RangeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listed = StudyIdList(frozenset({"s0000", "s0001"}), "0" * 64)
+    monkeypatch.setattr(runner, "load_non_chest_list", lambda: listed)
+    study_ids = ("s0000", "s0001", "s0002")
+
+    _run(store, server, limit=0)
+    assert [_row(store, sid)["state"] for sid in study_ids] == ["pending"] * 3
+    assert [_row(store, sid)["non_chest"] for sid in study_ids] == [True, True, False]
+
+    _break_header(store, server)
+    _run(store, server)
+    assert [_row(store, sid)["state"] for sid in study_ids] == ["done", "quarantined", "done"]
+    assert [_row(store, sid)["non_chest"] for sid in study_ids] == [True, True, False]
+
+
 @pytest.mark.parametrize(
     ("reason", "compress_type", "damage"),
     [
