@@ -8,10 +8,10 @@ import pytest
 
 from ctpa_triage.preprocessing.spec import DEFAULT_SPEC, PreprocessSpec, spec_hash
 
-DEFAULT_HASH = "971630b920f2c5b8cfd3211259f773ff3df60853a3e52a82c25ed1c17f29f911"
+DEFAULT_HASH = "f6549512bdc9fdb04839e2796f58b29217c35b306b054e90effc87ad30b01196"
 
 CHANGED_VALUES: dict[str, Any] = {
-    "version": "v3",
+    "version": "v4",
     "hu_min": -1100,
     "hu_max": 1000,
     "fill_hu": -1000,
@@ -32,14 +32,14 @@ CHANGED_VALUES: dict[str, Any] = {
 
 
 def test_default_spec_hash_is_pinned() -> None:
-    """The digest of spec v2. A change here changes every stored array's provenance and needs a
+    """The digest of spec v3. A change here changes every stored array's provenance and needs a
     conscious version decision, not a refreshed literal."""
     assert spec_hash(DEFAULT_SPEC) == DEFAULT_HASH
 
 
 def test_default_spec_values() -> None:
     assert dataclasses.asdict(DEFAULT_SPEC) == {
-        "version": "v2",
+        "version": "v3",
         "hu_min": -1024,
         "hu_max": 1023,
         "fill_hu": -1024,
