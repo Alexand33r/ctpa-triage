@@ -79,6 +79,7 @@ ATTRIBUTE_KEYS = {
     "image_orientation",
     "patient_position",
     "instance_direction",
+    "inplane_rot180",
     "entry_count",
     "compressed_bytes",
 }
@@ -296,6 +297,7 @@ def test_success_stages_volume_and_run_record(
     assert result.attributes["image_orientation"] == [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
     assert result.attributes["patient_position"] is None
     assert result.attributes["instance_direction"] == 0
+    assert result.attributes["inplane_rot180"] is False
     assert type(result.attributes["mask_status"]) is str
     assert result.attributes["output_z_spacing_mm"] == result.attributes["z_spacing_median_mm"]
     assert result.attributes["entry_count"] == 8
@@ -373,7 +375,7 @@ def test_decode_failure(store: TrainStore, server: RangeServer, tmp_path: Path) 
 def test_unexpected_error_reports_the_class_name_only(
     store: TrainStore, server: RangeServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def broken(entries: object) -> None:
+    def broken(entries: object, spec: object) -> None:
         raise KeyError(store.keys[0])
 
     monkeypatch.setattr(worker, "build_volume", broken)
@@ -386,8 +388,8 @@ def test_unexpected_error_reports_the_class_name_only(
 def test_position_and_direction_reach_the_attributes(
     store: TrainStore, server: RangeServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def with_position(entries: Iterable[FetchedEntry]) -> HuVolume:
-        volume = build_volume(entries)
+    def with_position(entries: Iterable[FetchedEntry], spec: PreprocessSpec) -> HuVolume:
+        volume = build_volume(entries, spec)
         geometry = dataclasses.replace(
             volume.geometry, patient_position="FFS", instance_direction=-1
         )
@@ -403,6 +405,20 @@ def test_position_and_direction_reach_the_attributes(
     stored = read_volume(task.staging_dir)
     assert stored.attributes["patient_position"] == "FFS"
     assert stored.attributes["instance_direction"] == -1
+
+
+def test_the_task_spec_reaches_build_volume(
+    store: TrainStore, server: RangeServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[PreprocessSpec] = []
+
+    def recording(entries: Iterable[FetchedEntry], spec: PreprocessSpec) -> HuVolume:
+        seen.append(spec)
+        return build_volume(entries, spec)
+
+    monkeypatch.setattr(worker, "build_volume", recording)
+    assert isinstance(process_study(_task(store, tmp_path)), StudySuccess)
+    assert seen == [SPEC]
 
 
 def test_preprocess_failure(

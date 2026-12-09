@@ -272,7 +272,7 @@ def _attributes_valid(
     schema_version = attributes.get("schema_version")
     mask_status = attributes.get("mask_status")
     return (
-        (output_size is None or _position_valid(attributes))
+        (output_size is None or _orientation_valid(attributes))
         and _is_int(schema_version)
         and schema_version == SCHEMA_VERSION
         and attributes.get("study_id") == study_id
@@ -291,14 +291,18 @@ def _attributes_valid(
     )
 
 
-def _position_valid(attributes: dict[str, Any]) -> bool:
-    """Require ``patient_position`` as a string or null and ``instance_direction`` in -1, 0, 1."""
+def _orientation_valid(attributes: dict[str, Any]) -> bool:
+    """Require ``patient_position`` as a string or null, ``instance_direction`` in -1, 0, 1 and
+    ``inplane_rot180`` as a bool."""
     if "patient_position" not in attributes or "instance_direction" not in attributes:
         return False
     position = attributes["patient_position"]
     direction = attributes["instance_direction"]
-    return (position is None or isinstance(position, str)) and (
-        _is_int(direction) and direction in (-1, 0, 1)
+    return (
+        (position is None or isinstance(position, str))
+        and _is_int(direction)
+        and direction in (-1, 0, 1)
+        and isinstance(attributes.get("inplane_rot180"), bool)
     )
 
 

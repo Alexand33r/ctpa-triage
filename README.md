@@ -70,7 +70,7 @@ The command reads the store only. It never reads the archive, the index, `train.
 
 It checks:
 
-- Every directory under `store/studies/`. `zarr.json` must parse and carry the spec hashes, and the shard file must exist. `run.json` must be a JSON object. The attributes must agree with the directory name, the store spec, the mask status, and the stored shape and dtype. For a current study they must also carry `patient_position` (a string or null) and `instance_direction` (-1, 0 or 1). The voxels must decode, and their sha256 must equal `voxels_sha256`. This last check is the only one that finds a shard damaged by a power loss.
+- Every directory under `store/studies/`. `zarr.json` must parse and carry the spec hashes, and the shard file must exist. `run.json` must be a JSON object. The attributes must agree with the directory name, the store spec, the mask status, and the stored shape and dtype. For a current study they must also carry `patient_position` (a string or null), `instance_direction` (-1, 0 or 1) and `inplane_rot180` (a boolean). The voxels must decode, and their sha256 must equal `voxels_sha256`. This last check is the only one that finds a shard damaged by a power loss.
 - Every quarantine record under `store/quarantine/`.
 - `store/manifest.parquet` against the studies on disk. Its findings are reported on stdout and are never defects, because the manifest is a snapshot that every run rebuilds at its start and exit. After a kill it is legitimately out of date.
 

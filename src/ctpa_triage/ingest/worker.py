@@ -311,7 +311,10 @@ def process_study(task: StudyTask, worker_fault: FaultHook | None = None) -> Stu
         fetched_bytes = len(span)
         fetched = time.perf_counter()
         tracker.enter(FailedStage.DECODE)
-        hu = build_volume(_tracked(iter_entries(span, task.start_offset, task.entries), tracker))
+        hu = build_volume(
+            _tracked(iter_entries(span, task.start_offset, task.entries), tracker),
+            spec=task.preprocess_spec,
+        )
         del span
         decoded = time.perf_counter()
         geometry = hu.geometry
@@ -430,6 +433,7 @@ def _attributes(
         "image_orientation": list(geometry.image_orientation),
         "patient_position": geometry.patient_position,
         "instance_direction": geometry.instance_direction,
+        "inplane_rot180": geometry.inplane_rot180,
         "entry_count": task.entry_count,
         "compressed_bytes": task.compressed_bytes,
     }

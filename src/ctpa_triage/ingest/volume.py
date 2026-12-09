@@ -24,9 +24,11 @@ from ctpa_triage.ingest.errors import (
     DicomParseError,
     HuRangeError,
     InconsistentSliceGeometryError,
+    UnsupportedOrientationError,
     UnsupportedPixelEncodingError,
 )
 from ctpa_triage.ingest.fetch import FetchedEntry
+from ctpa_triage.preprocessing.spec import DEFAULT_SPEC, PreprocessSpec
 
 ACCEPTED_TRANSFER_SYNTAXES = frozenset(
     {str(ImplicitVRLittleEndian), str(ExplicitVRLittleEndian), str(JPEGLosslessSV1)}
@@ -36,12 +38,19 @@ PIXEL_SPACING_ATOL_MM = 1e-4
 DUPLICATE_POSITION_MM = 1e-3
 MIN_SLICES = 2
 
+_AXIAL = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+_AXIAL_ROT180 = (-1.0, 0.0, 0.0, 0.0, -1.0, 0.0)
 _INT16 = np.iinfo(np.int16)
 
 
 @dataclass(frozen=True)
 class StudyGeometry:
-    """Source geometry and encoding of one study. All floats are plain Python floats."""
+    """Source geometry and encoding of one study. All floats are plain Python floats.
+
+    ``image_orientation`` is always the source value. When ``inplane_rot180`` is true, the voxels
+    were rotated by 180 degrees in-plane, and the voxels and all downstream in-plane crop
+    coordinates are in the rotated frame, not in the source frame.
+    """
 
     slice_count: int
     rows: int
@@ -60,6 +69,7 @@ class StudyGeometry:
     image_orientation: tuple[float, float, float, float, float, float]
     patient_position: str | None
     instance_direction: int
+    inplane_rot180: bool
 
 
 @dataclass(frozen=True)
@@ -95,24 +105,28 @@ class _Slice:
     projection: float = 0.0
 
 
-def build_volume(entries: Iterable[FetchedEntry]) -> HuVolume:
+def build_volume(entries: Iterable[FetchedEntry], spec: PreprocessSpec = DEFAULT_SPEC) -> HuVolume:
     """Parse, check, sort and decode the slices of one study into an int16 HU volume.
 
     Each entry is parsed as it arrives and only its dataset is kept. Slices are sorted by the
     projection of ImagePositionPatient onto the slice normal, and each slice is converted with
-    its own RescaleSlope and RescaleIntercept. Values are not clipped.
+    its own RescaleSlope and RescaleIntercept. Values are not clipped. Slices whose orientation is
+    rotated by 180 degrees in-plane are rotated back to the standard axial orientation; both
+    orientations are matched within ``spec.orientation_atol`` per component.
 
     Raises:
         DicomParseError: an entry is not DICOM, or a required tag is missing or invalid.
         UnsupportedPixelEncodingError: the pixel encoding is not supported or does not decode.
         InconsistentSliceGeometryError: the slices do not form one volume.
+        UnsupportedOrientationError: the orientation is neither of the two accepted ones.
         HuRangeError: a converted value lies outside the int16 range.
     """
     slices = [_read_slice(entry) for entry in entries]
     _check_consistent(slices)
+    rot180 = _is_rotated_180(slices[0].orientation, spec.orientation_atol)
     ordered = _sorted_by_normal(slices)
-    voxels = _decode(ordered)
-    return HuVolume(voxels=voxels, geometry=_geometry(ordered))
+    voxels = _decode(ordered, rot180)
+    return HuVolume(voxels=voxels, geometry=_geometry(ordered, rot180))
 
 
 def _read_slice(entry: FetchedEntry) -> _Slice:
@@ -322,6 +336,19 @@ def _check_consistent(slices: list[_Slice]) -> None:
             raise InconsistentSliceGeometryError(f"entry {position}: transfer syntax differs")
 
 
+def _is_rotated_180(orientation: tuple[float, ...], atol: float) -> bool:
+    """Return False for the standard axial orientation and True for its 180 degree in-plane
+    rotation, each matched within ``atol`` per component, inclusive. Reject anything else."""
+    for accepted, rotated in ((_AXIAL, False), (_AXIAL_ROT180, True)):
+        if all(
+            abs(value - target) <= atol for value, target in zip(orientation, accepted, strict=True)
+        ):
+            return rotated
+    raise UnsupportedOrientationError(
+        "unsupported slice orientation: neither standard axial nor rotated by 180 degrees in-plane"
+    )
+
+
 def _sorted_by_normal(slices: list[_Slice]) -> list[_Slice]:
     """Sort slices ascending along the slice normal and reject duplicate positions."""
     orientation = np.asarray(slices[0].orientation)
@@ -337,8 +364,11 @@ def _sorted_by_normal(slices: list[_Slice]) -> list[_Slice]:
     return ordered
 
 
-def _decode(ordered: list[_Slice]) -> NDArray[np.int16]:
-    """Decode each slice in order into HU and release its dataset once it is decoded."""
+def _decode(ordered: list[_Slice], rot180: bool) -> NDArray[np.int16]:
+    """Decode each slice in order into HU and release its dataset once it is decoded.
+
+    With ``rot180`` each slice is rotated by 180 degrees in-plane as it is stored.
+    """
     first = ordered[0]
     shape = (first.rows, first.columns)
     expected_dtype = np.dtype(np.int16 if first.pixel_representation == 1 else np.uint16)
@@ -367,12 +397,12 @@ def _decode(ordered: list[_Slice]) -> NDArray[np.int16]:
                 f"slice {index} (entry {record.position}): HU values from {lowest:.0f} to "
                 f"{highest:.0f} lie outside the int16 range"
             )
-        voxels[index] = hu.astype(np.int16)
+        voxels[index] = (hu[::-1, ::-1] if rot180 else hu).astype(np.int16)
     voxels.flags.writeable = False
     return voxels
 
 
-def _geometry(ordered: list[_Slice]) -> StudyGeometry:
+def _geometry(ordered: list[_Slice], rot180: bool) -> StudyGeometry:
     """Summarise the source geometry of the sorted slices."""
     first = ordered[0]
     o0, o1, o2, o3, o4, o5 = first.orientation
@@ -396,4 +426,5 @@ def _geometry(ordered: list[_Slice]) -> StudyGeometry:
         image_orientation=(o0, o1, o2, o3, o4, o5),
         patient_position=first.patient_position,
         instance_direction=_instance_direction(ordered),
+        inplane_rot180=rot180,
     )

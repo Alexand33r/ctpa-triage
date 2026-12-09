@@ -262,6 +262,9 @@ def _flip_fallback(document: dict[str, Any]) -> None:
         _set_attribute("instance_direction", 2),
         _set_attribute("instance_direction", -2),
         _set_attribute("instance_direction", 1.0),
+        _drop_attribute("inplane_rot180"),
+        _set_attribute("inplane_rot180", None),
+        _set_attribute("inplane_rot180", 1),
     ],
     ids=[
         "schema_version",
@@ -290,6 +293,9 @@ def _flip_fallback(document: dict[str, Any]) -> None:
         "instance_direction_above_range",
         "instance_direction_below_range",
         "instance_direction_float",
+        "inplane_rot180_missing",
+        "inplane_rot180_null",
+        "inplane_rot180_int",
     ],
 )
 def test_an_invalid_attribute(
@@ -320,6 +326,7 @@ def test_a_valid_position_and_direction_are_not_defects(
     ingested = ingested_store()
     _edit_metadata(ingested, _set_attribute("patient_position", None))
     _edit_metadata(ingested, _set_attribute("instance_direction", -1))
+    _edit_metadata(ingested, _set_attribute("inplane_rot180", True))
 
     assert not _validate(ingested).has_defects
 
@@ -330,6 +337,7 @@ def test_a_stale_study_without_position_and_direction_has_no_defect(
     ingested = ingested_store(stale=True)
     _edit_metadata(ingested, _drop_attribute("patient_position"))
     _edit_metadata(ingested, _drop_attribute("instance_direction"))
+    _edit_metadata(ingested, _drop_attribute("inplane_rot180"))
 
     report = _validate(ingested)
     assert not report.has_defects

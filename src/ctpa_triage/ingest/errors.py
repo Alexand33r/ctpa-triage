@@ -85,6 +85,10 @@ class InconsistentSliceGeometryError(IngestError):
     """
 
 
+class UnsupportedOrientationError(IngestError):
+    """The slices are neither standard axial nor axial rotated by 180 degrees in-plane."""
+
+
 class HuRangeError(IngestError):
     """Rescaled Hounsfield units fall outside the int16 range."""
 

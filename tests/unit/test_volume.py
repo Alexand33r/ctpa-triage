@@ -22,10 +22,12 @@ from ctpa_triage.ingest.errors import (
     HuRangeError,
     InconsistentSliceGeometryError,
     IngestError,
+    UnsupportedOrientationError,
     UnsupportedPixelEncodingError,
 )
 from ctpa_triage.ingest.fetch import FetchedEntry
 from ctpa_triage.ingest.volume import HuVolume, StudyGeometry, build_volume
+from ctpa_triage.preprocessing.spec import PreprocessSpec
 
 if TYPE_CHECKING:
     from conftest import SliceFactory, TransferSyntaxName
@@ -280,7 +282,8 @@ def test_geometry_without_optional_tags(dicom_slice: SliceFactory) -> None:
 
 
 def test_oblique_slices_are_sorted_along_the_normal(dicom_slice: SliceFactory) -> None:
-    orientation = (1.0, 0.0, 0.0, 0.0, 0.0, -1.0)
+    """A small tilt about the row axis. The normal is (0, -0.04, 1), so a larger y sorts first."""
+    orientation = (1.0, 0.0, 0.0, 0.0, 1.0, 0.04)
     ys = [10.0, -5.0, 3.0]
     slices = [
         dicom_slice(
@@ -293,9 +296,9 @@ def test_oblique_slices_are_sorted_along_the_normal(dicom_slice: SliceFactory) -
 
     volume = build_volume(as_entries(slices))
 
-    assert volume.voxels[:, 0, 0].tolist() == [-5, 3, 10]
-    assert volume.geometry.z_spacing_min_mm == pytest.approx(7.0)
-    assert volume.geometry.z_spacing_max_mm == pytest.approx(8.0)
+    assert volume.voxels[:, 0, 0].tolist() == [10, 3, -5]
+    assert volume.geometry.z_spacing_min_mm == pytest.approx(0.28)
+    assert volume.geometry.z_spacing_max_mm == pytest.approx(0.32)
 
 
 def test_spacing_within_tolerance_is_accepted(dicom_slice: SliceFactory) -> None:
@@ -625,3 +628,83 @@ def test_unreadable_diagnostic_tags_do_not_fail_the_study(
 
     assert geometry.patient_position is None
     assert geometry.instance_direction == 0
+
+
+ROTATED = (-1.0, 0.0, 0.0, 0.0, -1.0, 0.0)
+
+
+def _marked(dicom_slice: SliceFactory, orientation: Sequence[float]) -> list[bytes]:
+    """Three slices out of spatial order. The slice at z = i holds 100 + i in its first pixel."""
+    slices = []
+    for i in (2, 0, 1):
+        pixels = np.zeros(SHAPE, dtype=np.int16)
+        pixels[0, 0] = 100 + i
+        slices.append(dicom_slice(pixels, position=float(i), orientation=orientation))
+    return slices
+
+
+def test_a_rotated_orientation_is_rotated_back(dicom_slice: SliceFactory) -> None:
+    result = build_volume(as_entries(_marked(dicom_slice, ROTATED)))
+
+    expected = np.zeros((3, *SHAPE), dtype=np.int16)
+    expected[:, -1, -1] = [100, 101, 102]
+    np.testing.assert_array_equal(result.voxels, expected)
+    assert result.geometry.inplane_rot180 is True
+    assert result.geometry.image_orientation == ROTATED
+    assert result.voxels.dtype == np.int16
+    assert result.voxels.flags.c_contiguous
+    assert not result.voxels.flags.writeable
+
+
+def test_the_standard_orientation_is_not_rotated(dicom_slice: SliceFactory) -> None:
+    result = build_volume(as_entries(_marked(dicom_slice, (1.0, 0.0, 0.0, 0.0, 1.0, 0.0))))
+
+    expected = np.zeros((3, *SHAPE), dtype=np.int16)
+    expected[:, 0, 0] = [100, 101, 102]
+    np.testing.assert_array_equal(result.voxels, expected)
+    assert result.geometry.inplane_rot180 is False
+
+
+@pytest.mark.parametrize(
+    "orientation",
+    [
+        (0.0, 1.0, 0.0, 1.0, 0.0, 0.0),
+        (1.0, 0.0, 0.0, 0.0, 0.984808, 0.173648),
+        (-1.0, 0.0, 0.0, 0.0, 1.0, 0.0),
+    ],
+    ids=["transposed", "tilted_10_degrees", "mixed_signs"],
+)
+def test_other_orientations_are_rejected(
+    dicom_slice: SliceFactory, orientation: tuple[float, ...]
+) -> None:
+    assert_rejected(
+        as_entries(_marked(dicom_slice, orientation)),
+        UnsupportedOrientationError,
+        "unsupported slice orientation",
+    )
+
+
+def test_the_orientation_is_rejected_before_decoding(dicom_slice: SliceFactory) -> None:
+    """The truncated pixel data would raise UnsupportedPixelEncodingError when decoded."""
+    slices = [rewrite(data, PixelData=b"\x00\x00") for data in _marked(dicom_slice, ROTATED)]
+    assert_rejected(as_entries(slices), UnsupportedPixelEncodingError, "could not be decoded")
+
+    transposed = [rewrite(s, ImageOrientationPatient=[0, 1, 0, 1, 0, 0]) for s in slices]
+    assert_rejected(as_entries(transposed), UnsupportedOrientationError, "orientation")
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0], ids=["standard", "rotated"])
+def test_the_orientation_tolerance_is_inclusive(dicom_slice: SliceFactory, sign: float) -> None:
+    inside = _marked(dicom_slice, (sign, 0.05, 0.0, 0.0, sign, 0.0))
+    assert build_volume(as_entries(inside)).geometry.inplane_rot180 is (sign < 0)
+
+    outside = _marked(dicom_slice, (sign, 0.051, 0.0, 0.0, sign, 0.0))
+    assert_rejected(as_entries(outside), UnsupportedOrientationError, "orientation")
+
+
+def test_the_orientation_tolerance_comes_from_the_spec(dicom_slice: SliceFactory) -> None:
+    entries = as_entries(_marked(dicom_slice, (1.0, 0.03, 0.0, 0.0, 1.0, 0.0)))
+
+    assert build_volume(entries).geometry.inplane_rot180 is False
+    with pytest.raises(UnsupportedOrientationError):
+        build_volume(entries, PreprocessSpec(orientation_atol=0.02))

@@ -37,6 +37,7 @@ ROWS: list[tuple[type[Exception], OutcomeKind, QuarantineReason | None]] = [
     (errors.DicomParseError, Q, R.DICOM_PARSE),
     (errors.UnsupportedPixelEncodingError, Q, R.PIXEL_ENCODING),
     (errors.InconsistentSliceGeometryError, Q, R.SLICE_GEOMETRY),
+    (errors.UnsupportedOrientationError, Q, R.UNSUPPORTED_ORIENTATION),
     (errors.HuRangeError, Q, R.HU_RANGE),
     (BrokenProcessPool, Q, R.WORKER_CRASH),
 ]
@@ -138,6 +139,7 @@ def test_enum_members() -> None:
         "dicom_parse",
         "pixel_encoding",
         "slice_geometry",
+        "unsupported_orientation",
         "hu_range",
         "preprocess_error",
         "worker_crash",
