@@ -12,9 +12,11 @@ from scipy import ndimage
 
 from ctpa_triage.preprocessing.masks import LungBox, MaskStatus, body_mask, lung_mask
 from ctpa_triage.preprocessing.spec import DEFAULT_SPEC, PreprocessSpec, spec_hash
-from ctpa_triage.preprocessing.transform import PreprocessedVolume, preprocess_volume
+from ctpa_triage.preprocessing.transform import PreprocessedVolume, _span_fill, preprocess_volume
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from conftest import Phantom, PhantomFactory
 
 FILL = DEFAULT_SPEC.fill_hu
@@ -328,3 +330,97 @@ def test_full_size_phantom_end_to_end(full_size_phantom: Phantom) -> None:
         out_y = _output_index(y, result.crop_y_start, result.crop_side_px, 384)
         out_x = _output_index(x, result.crop_x_start, result.crop_side_px, 384)
         assert -900 < result.voxels[125 - result.crop_z_start, out_y, out_x] < -700
+
+
+def _open_anterior_gap(voxels: NDArray[np.int16], lung_y: int, lung_x: int) -> NDArray[np.int16]:
+    gap = voxels[:, :lung_y, lung_x - 3 : lung_x + 4]
+    gap[gap > DEFAULT_SPEC.body_threshold_hu] = -1000
+    return voxels
+
+
+def _open_lateral_gap(voxels: NDArray[np.int16], lung_y: int, lung_x: int) -> NDArray[np.int16]:
+    gap = voxels[:, lung_y - 3 : lung_y + 4, :lung_x]
+    gap[gap > DEFAULT_SPEC.body_threshold_hu] = -1000
+    return voxels
+
+
+def _truncate_lung(voxels: NDArray[np.int16], lung_y: int, lung_x: int) -> NDArray[np.int16]:
+    return np.ascontiguousarray(voxels[:, :, lung_x:])
+
+
+@pytest.mark.parametrize(
+    "open_outline",
+    [_open_anterior_gap, _open_lateral_gap, _truncate_lung],
+    ids=["anterior-gap", "lateral-gap", "truncated-lung"],
+)
+def test_open_outline_does_not_erase_lungs(
+    ct_phantom: PhantomFactory,
+    open_outline: Callable[[NDArray[np.int16], int, int], NDArray[np.int16]],
+) -> None:
+    """The lung mask drops a lung whose air reaches the frame border and the body mask cannot
+    fill it, so the lung must survive through the body hull instead."""
+    phantom = ct_phantom(noise_hu=0, bowel=False)
+    lung_y, lung_x = phantom.lung_centers_px[0]
+    source = open_outline(phantom.voxels.copy(), lung_y, lung_x)
+    spec = dataclasses.replace(DEFAULT_SPEC, output_size=128)
+    result = preprocess_volume(
+        source,
+        row_spacing_mm=phantom.row_spacing_mm,
+        column_spacing_mm=phantom.column_spacing_mm,
+        z_spacing_mm=phantom.z_spacing_mm,
+        spec=spec,
+    )
+    assert result.status is MaskStatus.NO_COMPONENT
+    assert result.crop_side_px == 128
+    for value, expected in ((-800, -800), (100, FILL)):
+        z, y, x = np.nonzero(source == value)
+        assert z.size > 0
+        out = result.voxels[
+            z - result.crop_z_start, y - result.crop_y_start, x - result.crop_x_start
+        ]
+        assert (out == expected).all()
+
+
+def test_closed_outline_is_unchanged_by_the_span_fill(ct_phantom: PhantomFactory) -> None:
+    phantom = ct_phantom(noise_hu=0)
+    mask = body_mask(phantom.voxels[22])
+    np.testing.assert_array_equal(_span_fill(mask), mask)
+
+
+def test_span_fill_of_an_empty_mask_is_empty() -> None:
+    assert not _span_fill(np.zeros((5, 6), dtype=np.bool_)).any()
+
+
+def test_span_fill_fills_a_ring_with_a_hole() -> None:
+    mask = np.zeros((7, 7), dtype=np.bool_)
+    mask[1:6, 1:6] = True
+    mask[3, 3] = False
+    expected = mask.copy()
+    expected[3, 3] = True
+    np.testing.assert_array_equal(_span_fill(mask), expected)
+
+
+def test_span_fill_fills_a_c_open_on_one_side() -> None:
+    mask = np.zeros((7, 7), dtype=np.bool_)
+    mask[1:6, 1:6] = True
+    mask[2:5, 2:6] = False
+    # Open to the right: the columns still bound the inside from above and below.
+    expected = np.zeros((7, 7), dtype=np.bool_)
+    expected[1:6, 1:6] = True
+    np.testing.assert_array_equal(_span_fill(mask), expected)
+
+
+def test_span_fill_leaves_an_l_unchanged() -> None:
+    mask = np.zeros((6, 6), dtype=np.bool_)
+    mask[1:5, 1] = True
+    mask[4, 1:5] = True
+    np.testing.assert_array_equal(_span_fill(mask), mask)
+
+
+def test_span_fill_does_not_mutate_its_input() -> None:
+    mask = np.zeros((5, 5), dtype=np.bool_)
+    mask[0, 0] = mask[0, 4] = mask[4, 0] = mask[4, 4] = True
+    before = mask.copy()
+    result = _span_fill(mask)
+    np.testing.assert_array_equal(mask, before)
+    assert result.sum() > mask.sum()

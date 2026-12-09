@@ -1,4 +1,4 @@
-"""Lung and body masks for preprocessing spec v2.
+"""Lung and body masks for preprocessing spec v3.
 
 Both masks are computed on the in-plane decimated grid ``voxels[:, ::d, ::d]`` of the unclipped
 input, with ``d = spec.mask_decimation``. Clipping to the spec's HU range cannot change either

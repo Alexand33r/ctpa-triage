@@ -23,7 +23,7 @@ class PreprocessSpec:
     the stage-1 visual QC, and any change must change the hash returned by ``spec_hash``.
     """
 
-    version: str = "v2"
+    version: str = "v3"
     hu_min: int = -1024
     hu_max: int = 1023
     fill_hu: int = -1024
@@ -86,4 +86,4 @@ def spec_hash(spec: PreprocessSpec) -> str:
 
 
 DEFAULT_SPEC = PreprocessSpec()
-"""Spec v2. Provisional until the stage-1 visual QC; any change must change its hash."""
+"""Spec v3. Provisional until the stage-1 visual QC; any change must change its hash."""

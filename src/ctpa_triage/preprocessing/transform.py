@@ -1,4 +1,4 @@
-"""Preprocessing spec v2: turn a sorted int16 HU volume into the stored model input.
+"""Preprocessing spec v3: turn a sorted int16 HU volume into the stored model input.
 
 This module is shared by ingestion and inference, so a single implementation defines the model
 input (ADR 0002). It assumes an axial acquisition: axis 0 is the slice axis and every slice is a
@@ -6,8 +6,8 @@ input (ADR 0002). It assumes an axial acquisition: axis 0 is the slice axis and 
 
 The steps are: lung mask; z-crop to the lung extent plus a margin; square in-plane window around
 the lungs plus a margin, padded with ``fill_hu`` outside the frame; clip; set voxels outside the
-body to ``fill_hu``; resize in-plane to ``output_size``. A failed lung mask falls back to the full
-z range and a centred full-frame window. There is no z-resampling.
+body hull and the lung mask to ``fill_hu``; resize in-plane to ``output_size``. A failed lung mask
+falls back to the full z range and a centred full-frame window. There is no z-resampling.
 """
 
 import math
@@ -54,6 +54,22 @@ class PreprocessedVolume:
 def _centred_start(low: int, high: int, side: int) -> int:
     """Start of a window of ``side`` pixels centred on the inclusive range ``[low, high]``."""
     return (low + high + 1 - side) // 2
+
+
+def _span_fill(mask: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """Return the pixels between the first and last True pixel of their row or of their column.
+
+    The spans are inclusive and the result is the union of the row spans and the column spans.
+    The union is used, not the intersection: an opening in the outline on one side of a region
+    breaks the span along one axis only, and the intersection would still lose the region there.
+    The input is not modified.
+    """
+    spans = np.zeros_like(mask)
+    for axis in (0, 1):
+        forward = np.logical_or.accumulate(mask, axis=axis)
+        backward = np.flip(np.logical_or.accumulate(np.flip(mask, axis=axis), axis=axis), axis=axis)
+        spans |= forward & backward
+    return spans
 
 
 def _window(
@@ -136,7 +152,7 @@ def preprocess_volume(
     decimation = spec.mask_decimation
     output = np.empty((z_stop - z_start, size, size), dtype=np.int16)
     for index, z in enumerate(range(z_start, z_stop)):
-        keep = body_mask(voxels[z], spec)
+        keep = _span_fill(body_mask(voxels[z], spec))
         if lungs.mask is not None:
             keep |= lungs.mask[z]
         keep = np.repeat(np.repeat(keep, decimation, axis=0), decimation, axis=1)[:rows, :columns]
