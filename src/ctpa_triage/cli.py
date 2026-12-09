@@ -20,6 +20,7 @@ from ctpa_triage.ingest.qc import QcReport, build_qc_sheet
 from ctpa_triage.ingest.report import SUMMARY_COLUMNS, ProgressReporter, summary_lines
 from ctpa_triage.ingest.runner import (
     EXIT_ABORT,
+    EXIT_INPUTS,
     MAX_WORKERS,
     RunConfig,
     Subset,
@@ -93,7 +94,7 @@ def version_command() -> None:
 def _fail(*lines: str) -> typer.Exit:
     for line in lines:
         typer.echo(line, err=True)
-    return typer.Exit(code=1)
+    return typer.Exit(code=EXIT_INPUTS)
 
 
 def _summary_lines(selection: pd.DataFrame) -> list[str]:
@@ -384,5 +385,5 @@ def qc_command(
     for missing_id in report.missing:
         typer.echo(f"{missing_id}: not found", err=True)
     if study_ids is not None and len(report.missing) == len(study_ids):
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=EXIT_NOT_FOUND)
     raise typer.Exit(code=EXIT_UNREADABLE if report.unreadable else EXIT_CLEAN)
