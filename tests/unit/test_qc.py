@@ -459,3 +459,48 @@ def test_the_title_names_the_sorted_mask_statuses(
     title = "QC sheet: mask status narrow, short_extent"
     assert f"<title>{title}</title>" in selected_page
     assert f"<h1>{title}</h1>" in selected_page
+
+
+def test_a_study_id_selection_renders_done_studies_of_any_stage_and_reports_the_missing(
+    tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    layout = _layout(ingested_store(studies=4))
+    _edit_manifest(
+        layout,
+        {
+            "s0000": {"in_stage1": False, "mask_status": "narrow"},
+            "s0001": {"in_stage1": True},
+            "s0002": {"state": "quarantined"},
+        },
+    )
+    out_dir = _out(tmp_path)
+
+    report = build_qc_sheet(
+        layout, out_dir, study_ids=frozenset({"s0000", "s0002", "s0003", "s0042", "s0009"})
+    )
+
+    assert report.studies_rendered == 2
+    assert report.missing == ("s0002", "s0009", "s0042")
+    assert sorted(path.name for path in (out_dir / "tiles").iterdir()) == ["s0000.png", "s0003.png"]
+    page = (out_dir / "index.html").read_text(encoding="utf-8")
+    assert "<h1>QC sheet: selected studies (5)</h1>" in page
+
+
+def test_a_selection_without_study_ids_reports_nothing_missing(
+    tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    layout = _layout(ingested_store())
+
+    assert build_qc_sheet(layout, _out(tmp_path)).missing == ()
+
+
+def test_study_ids_and_mask_statuses_are_mutually_exclusive(
+    tmp_path: Path, ingested_store: IngestedStoreFactory
+) -> None:
+    layout = _layout(ingested_store())
+    out_dir = _out(tmp_path)
+
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        build_qc_sheet(layout, out_dir, mask_statuses=frozenset(), study_ids=frozenset({"s0000"}))
+
+    assert list(out_dir.iterdir()) == []

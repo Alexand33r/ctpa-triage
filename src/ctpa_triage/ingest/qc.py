@@ -84,6 +84,7 @@ class QcReport:
     studies_rendered: int
     unreadable: tuple[str, ...]
     section_counts: dict[Section, int]
+    missing: tuple[str, ...] = ()
 
 
 def lung_window(voxels: NDArray[np.int16]) -> UInt8Image:
@@ -144,23 +145,36 @@ def build_qc_sheet(
     *,
     generated_at: datetime | None = None,
     mask_statuses: frozenset[MaskStatus] | None = None,
+    study_ids: frozenset[str] | None = None,
 ) -> QcReport:
     """Write ``out_dir/tiles/<study_id>.png`` and ``out_dir/index.html`` for the selected studies.
 
     Without ``mask_statuses`` the studies are the manifest rows that are done and in stage 1.
     With it they are the done studies of any stage whose mask status is in the set, and
-    ``in_stage1`` is ignored. An empty set selects no study and is not an error. A study whose
+    ``in_stage1`` is ignored. An empty set selects no study and is not an error. With
+    ``study_ids`` they are the done studies with those ids, in any stage; ids that are not done
+    or not in the manifest are returned sorted in ``QcReport.missing``. ``mask_statuses`` and
+    ``study_ids`` are mutually exclusive: setting both raises ``ValueError``. A study whose
     volume cannot be read gets no tile, a placeholder in the page, and its id in
     ``QcReport.unreadable``. The studies are read one at a time. ``out_dir`` must exist.
     ``generated_at`` is the time shown in the header, now by default.
     """
+    if mask_statuses is not None and study_ids is not None:
+        raise ValueError("mask_statuses and study_ids are mutually exclusive")
     manifest = pd.read_parquet(layout.manifest_path, columns=list(_MANIFEST_COLUMNS))
     is_done = manifest["state"] == StudyState.DONE
-    if mask_statuses is None:
-        chosen = is_done & manifest["in_stage1"].eq(True)
-    else:
+    if study_ids is not None:
+        chosen = is_done & manifest["study_id"].isin(study_ids)
+    elif mask_statuses is not None:
         chosen = is_done & manifest["mask_status"].isin(mask_statuses)
+    else:
+        chosen = is_done & manifest["in_stage1"].eq(True)
     selected = manifest.loc[chosen].sort_values("study_id")
+    missing = (
+        ()
+        if study_ids is None
+        else tuple(sorted(study_ids - set(selected["study_id"].astype(str))))
+    )
     tiles_dir = out_dir / TILES_DIRNAME
     tiles_dir.mkdir()
 
@@ -185,13 +199,14 @@ def build_qc_sheet(
         sorted(selected["store_spec_hash"].unique()),
     )
     (out_dir / INDEX_FILENAME).write_text(
-        _page(_title(mask_statuses), sections, frozenset(unreadable), hashes, when),
+        _page(_title(mask_statuses, study_ids), sections, frozenset(unreadable), hashes, when),
         encoding="utf-8",
     )
     return QcReport(
         studies_rendered=rendered,
         unreadable=tuple(unreadable),
         section_counts={section: len(studies) for section, studies in sections.items()},
+        missing=missing,
     )
 
 
@@ -232,7 +247,9 @@ def _sections(studies: list[_Study]) -> dict[Section, list[_Study]]:
     return sections
 
 
-def _title(mask_statuses: frozenset[MaskStatus] | None) -> str:
+def _title(mask_statuses: frozenset[MaskStatus] | None, study_ids: frozenset[str] | None) -> str:
+    if study_ids is not None:
+        return f"QC sheet: selected studies ({len(study_ids)})"
     if mask_statuses is None:
         return "Stage-1 QC sheet"
     return f"QC sheet: mask status {', '.join(sorted(mask_statuses))}"
