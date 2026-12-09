@@ -54,6 +54,7 @@ _COLUMNS: tuple[tuple[str, pa.DataType], ...] = (
     ("central_pe", _BOOL),
     ("size_tercile", _I8),
     ("in_stage1", _BOOL),
+    ("non_chest", _BOOL),
     # Source
     ("entry_count", _I32),
     ("compressed_bytes", _I64),
