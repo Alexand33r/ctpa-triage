@@ -55,6 +55,7 @@ from ctpa_triage.ingest.outcome import (
     classify,
     retry_policy_allows,
 )
+from ctpa_triage.ingest.rspect_corrections import load_z_flip_list
 from ctpa_triage.ingest.subset import (
     LABEL_COLUMNS,
     STUDY_COLUMN,
@@ -140,6 +141,7 @@ _ATTRIBUTE_COLUMNS = (
     "patient_position",
     "instance_direction",
     "inplane_rot180",
+    "z_flipped",
     "convolution_kernel",
     "bits_stored",
     "pixel_representation",
@@ -200,6 +202,10 @@ class InputFileMissingError(Exception):
 
     Not an ``IngestError``: it never reaches ``classify``, which maps every ingest error.
     """
+
+
+class ZFlipListMismatchError(Exception):
+    """The packaged z-flip list is not the one whose sha256 the preprocessing spec pins."""
 
 
 def default_workers(fetch_concurrency: int) -> int:
@@ -392,17 +398,23 @@ class _Slot:
 class _Inputs:
     studies: list[_Study]
     entries: pd.DataFrame
+    z_flip_ids: frozenset[str]
 
 
 def _load_inputs(config: RunConfig) -> _Inputs:
-    """Load the index, labels and selection, and build the studies of the subset.
+    """Load the z-flip list, index, labels and selection, and build the studies of the subset.
 
     Raises:
+        ZFlipListMismatchError: the packaged z-flip list is not the one the spec pins.
         InputFileMissingError: an input file does not exist.
         StudySetMismatchError: the selection disagrees with the computed spans, or a study of
             the subset has no labels.
         IngestError: any planning error of the index or the labels.
     """
+    z_flip = load_z_flip_list()
+    if z_flip.sha256 != config.preprocess_spec.z_flip_list_sha256:
+        raise ZFlipListMismatchError("the z-flip list does not match the preprocessing spec")
+
     rspect = config.data_dir / "rspect"
     index_path = rspect / "metadata" / "zip_index.parquet"
     labels_path = rspect / "metadata" / "train.csv"
@@ -469,7 +481,7 @@ def _load_inputs(config: RunConfig) -> _Inputs:
         .sort_values("header_offset", kind="stable")
         .reset_index(drop=True)
     )
-    return _Inputs(studies=studies, entries=entries)
+    return _Inputs(studies=studies, entries=entries, z_flip_ids=z_flip.ids)
 
 
 def _check_selection(selection: pd.DataFrame, spans: pd.DataFrame) -> set[str]:
@@ -552,6 +564,7 @@ class _Run:
         )
         self.studies: list[_Study] = []
         self.entries = pd.DataFrame()
+        self.z_flip_ids: frozenset[str] = frozenset()
         self.slots: list[_Slot] = []
         self.queue: deque[_Study] = deque()
         self.held: deque[_Study] = deque()
@@ -573,10 +586,11 @@ class _Run:
         clear_directory(self.layout.tmp_dir)
         try:
             inputs = _load_inputs(self.config)
-        except (IngestError, InputFileMissingError) as error:
+        except (IngestError, InputFileMissingError, ZFlipListMismatchError) as error:
             logger.error("cannot run ingestion: %s", error)
             return RunResult(EXIT_INPUTS, _zero_states(), {}, 0)
         self.studies, self.entries = inputs.studies, inputs.entries
+        self.z_flip_ids = inputs.z_flip_ids
         self._resume()
         self._write_manifest()
         if not self._disk_ok():
@@ -773,6 +787,7 @@ class _Run:
             entries=entries_in_span(self.entries, study.start_offset, study.end_offset),
             preprocess_spec=self.config.preprocess_spec,
             store_spec=self.config.store_spec,
+            z_flip=sid in self.z_flip_ids,
         )
         slot.study = study
         slot.state.set_stage(FailedStage.FETCH)

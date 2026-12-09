@@ -7,12 +7,14 @@ hash, so that every stored array stays traceable to the exact transform that pro
 import dataclasses
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 
 import numpy as np
 
 _INT16_MIN = int(np.iinfo(np.int16).min)
 _INT16_MAX = int(np.iinfo(np.int16).max)
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 
 @dataclass(frozen=True)
@@ -21,6 +23,10 @@ class PreprocessSpec:
 
     HU values are Hounsfield units, ``*_mm`` values millimetres. The values are provisional until
     the stage-1 visual QC, and any change must change the hash returned by ``spec_hash``.
+
+    ``z_flip_list_sha256`` is the sha256 of the list of RSPECT studies whose z axis ingestion
+    reverses. The transform itself does not use it. It is part of the spec so that a changed list
+    changes the hash.
     """
 
     version: str = "v3"
@@ -41,6 +47,7 @@ class PreprocessSpec:
     min_lung_volume_ml: float = 500.0
     max_lung_volume_ml: float = 10000.0
     orientation_atol: float = 0.05
+    z_flip_list_sha256: str = "d775910041f47a98a42e5cf063ece9ca48b2d4dd2b045b7f175717a2e8b1880b"
 
     def __post_init__(self) -> None:
         """Reject inconsistent values with a ValueError that names the field."""
@@ -76,6 +83,8 @@ class PreprocessSpec:
             )
         if not 0 < self.orientation_atol < 1:
             raise ValueError(f"orientation_atol must be in (0, 1), got {self.orientation_atol}")
+        if _SHA256_HEX.fullmatch(self.z_flip_list_sha256) is None:
+            raise ValueError("z_flip_list_sha256 must be 64 lowercase hex characters")
 
 
 def spec_hash(spec: PreprocessSpec) -> str:

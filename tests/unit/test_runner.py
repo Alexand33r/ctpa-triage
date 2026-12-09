@@ -34,6 +34,7 @@ from ctpa_triage.ingest.outcome import (
     RetryPolicy,
     StudyState,
 )
+from ctpa_triage.ingest.rspect_corrections import StudyIdList
 from ctpa_triage.ingest.runner import (
     ProgressSnapshot,
     RunConfig,
@@ -46,7 +47,7 @@ from ctpa_triage.ingest.runner import (
 from ctpa_triage.ingest.worker import SlotState, StudyTask
 from ctpa_triage.preprocessing.spec import PreprocessSpec
 from ctpa_triage.preprocessing.transform import PreprocessedVolume, preprocess_volume
-from ctpa_triage.store.volume_store import FaultHook, StoreError, StoreLayout
+from ctpa_triage.store.volume_store import FaultHook, StoreError, StoreLayout, read_volume
 
 if TYPE_CHECKING:
     from conftest import PhantomStudyFactory, RangeServer, TrainStore, TrainStoreFactory
@@ -460,6 +461,7 @@ def test_a_complete_run_publishes_every_study_and_writes_the_manifest(
     assert row["patient_position"] is None
     assert row["instance_direction"] == 0
     assert row["inplane_rot180"] is False
+    assert row["z_flipped"] is False
     assert row["study_attempts"] == 1
     assert row["crc_verified_entries"] == 8
     assert row["quarantine_reason"] is None
@@ -764,6 +766,29 @@ def test_a_rotated_study_is_stored_like_its_standard_twin(
         (_layout(store).study_dir("s0001") / "volume.zarr" / "zarr.json").read_text()
     )
     assert document["attributes"]["inplane_rot180"] is True
+
+
+def test_a_listed_study_is_stored_with_its_z_axis_reversed(
+    train_store: TrainStoreFactory,
+    phantom_study: PhantomStudyFactory,
+    serve: Callable[[TrainStore], RangeServer],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two identical studies, of which only the second is on the z-flip list."""
+    listed = StudyIdList(frozenset({"s0001"}), SPEC.z_flip_list_sha256)
+    monkeypatch.setattr(runner, "load_z_flip_list", lambda: listed)
+    store = train_store([phantom_study(0), phantom_study(0)])
+    assert _run(store, serve(store)).exit_code == 0
+
+    plain, flipped = (
+        read_volume(_layout(store).study_dir(study_id)) for study_id in ("s0000", "s0001")
+    )
+    np.testing.assert_array_equal(flipped.voxels, plain.voxels[::-1])
+    assert not np.array_equal(flipped.voxels, plain.voxels)
+    assert plain.attributes["z_flipped"] is False
+    assert flipped.attributes["z_flipped"] is True
+    assert _row(store, "s0000")["z_flipped"] is False
+    assert _row(store, "s0001")["z_flipped"] is True
 
 
 def _break_header(store: TrainStore, server: RangeServer) -> None:
@@ -1157,6 +1182,17 @@ def test_a_selection_that_disagrees_with_the_spans_exits_1(
     assert "StudySetMismatchError" not in caplog.text
     assert "computed spans" in caplog.text
     assert store.keys[0] not in caplog.text
+
+
+def test_a_spec_that_pins_another_z_flip_list_exits_1_before_any_input_or_request(
+    store: TrainStore, server: RangeServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    store.index_path.unlink()
+    spec = dataclasses.replace(SPEC, z_flip_list_sha256="0" * 64)
+    assert _run(store, server, preprocess_spec=spec).exit_code == 1
+    assert server.request_count == 0
+    assert "the z-flip list does not match the preprocessing spec" in caplog.text
+    assert "input file not found" not in caplog.text
 
 
 @pytest.mark.parametrize("missing", ["index_path", "labels_path", "selection_path"])

@@ -16,6 +16,7 @@ that runs tasks in the calling process.
 """
 
 import ctypes
+import dataclasses
 import json
 import logging
 import os
@@ -39,6 +40,7 @@ import httpx
 import numpy as np
 import pandas as pd
 import zarr
+from numpy.typing import NDArray
 from pydantic import JsonValue
 from pydicom.uid import UID
 
@@ -106,6 +108,7 @@ class StudyTask:
 
     ``entries`` holds this study's index rows only (``INDEX_COLUMNS``, reset index), in archive
     order. ``staging_dir`` is ``tmp/<study_id>.<run_id>``, which the worker creates.
+    ``z_flip`` reverses the z axis of the preprocessed volume.
     """
 
     study_id: str
@@ -122,6 +125,7 @@ class StudyTask:
     entries: pd.DataFrame = field(repr=False)
     preprocess_spec: PreprocessSpec
     store_spec: StoreSpec
+    z_flip: bool
 
 
 @dataclass(frozen=True)
@@ -327,6 +331,8 @@ def process_study(task: StudyTask, worker_fault: FaultHook | None = None) -> Stu
             spec=task.preprocess_spec,
         )
         del hu
+        if task.z_flip:
+            output = dataclasses.replace(output, voxels=_reversed_z(output.voxels))
         preprocessed = time.perf_counter()
         tracker.enter(FailedStage.STORE)
         _check_contract(output, task.preprocess_spec)
@@ -381,6 +387,13 @@ def process_study(task: StudyTask, worker_fault: FaultHook | None = None) -> Stu
     )
 
 
+def _reversed_z(voxels: NDArray[np.int16]) -> NDArray[np.int16]:
+    """Return a C-contiguous, read-only copy of ``voxels`` with the slice order reversed."""
+    reversed_voxels = voxels[::-1].copy()
+    reversed_voxels.flags.writeable = False
+    return reversed_voxels
+
+
 def _check_contract(output: PreprocessedVolume, spec: PreprocessSpec) -> None:
     """Require the output shape, dtype and spec hash the store contract promises."""
     expected = (output.crop_z_stop - output.crop_z_start, spec.output_size, spec.output_size)
@@ -397,7 +410,12 @@ def _check_contract(output: PreprocessedVolume, spec: PreprocessSpec) -> None:
 def _attributes(
     task: StudyTask, geometry: StudyGeometry, output: PreprocessedVolume
 ) -> dict[str, JsonValue]:
-    """Return the deterministic array attributes, keyed by their manifest column names."""
+    """Return the deterministic array attributes, keyed by their manifest column names.
+
+    The crop fields and ``instance_direction`` always describe the sorted source order. When
+    ``z_flipped`` is true, the stored slices are in the reverse order: stored index ``i`` is
+    source slice ``crop_z_stop - 1 - i``.
+    """
     return {
         "study_key": task.study_key,
         "study_id": task.study_id,
@@ -434,6 +452,7 @@ def _attributes(
         "patient_position": geometry.patient_position,
         "instance_direction": geometry.instance_direction,
         "inplane_rot180": geometry.inplane_rot180,
+        "z_flipped": task.z_flip,
         "entry_count": task.entry_count,
         "compressed_bytes": task.compressed_bytes,
     }

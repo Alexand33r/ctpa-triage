@@ -8,7 +8,7 @@ import pytest
 
 from ctpa_triage.preprocessing.spec import DEFAULT_SPEC, PreprocessSpec, spec_hash
 
-DEFAULT_HASH = "d4a0ee1c1083e46ca47d6ffadb7164dda650e7305343c18bea33ff7bedd12112"
+DEFAULT_HASH = "ba37d11de96773f475db0191a8b5354bdbc8abcfe4e091c85022de21ec73492d"
 
 CHANGED_VALUES: dict[str, Any] = {
     "version": "v4",
@@ -29,6 +29,7 @@ CHANGED_VALUES: dict[str, Any] = {
     "min_lung_volume_ml": 400.0,
     "max_lung_volume_ml": 9000.0,
     "orientation_atol": 0.1,
+    "z_flip_list_sha256": "0" * 64,
 }
 
 
@@ -58,6 +59,7 @@ def test_default_spec_values() -> None:
         "min_lung_volume_ml": 500.0,
         "max_lung_volume_ml": 10000.0,
         "orientation_atol": 0.05,
+        "z_flip_list_sha256": "d775910041f47a98a42e5cf063ece9ca48b2d4dd2b045b7f175717a2e8b1880b",
     }
 
 
@@ -116,6 +118,12 @@ def test_spec_is_frozen() -> None:
         ({"orientation_atol": 0.0}, "orientation_atol"),
         ({"orientation_atol": 1.0}, "orientation_atol"),
         ({"orientation_atol": math.nan}, "orientation_atol"),
+        ({"z_flip_list_sha256": ""}, "z_flip_list_sha256"),
+        ({"z_flip_list_sha256": "a" * 63}, "z_flip_list_sha256"),
+        ({"z_flip_list_sha256": "a" * 65}, "z_flip_list_sha256"),
+        ({"z_flip_list_sha256": "A" * 64}, "z_flip_list_sha256"),
+        ({"z_flip_list_sha256": "g" * 64}, "z_flip_list_sha256"),
+        ({"z_flip_list_sha256": "a" * 64 + "\n"}, "z_flip_list_sha256"),
     ],
 )
 def test_invalid_values_raise_naming_the_field(changes: dict[str, Any], field_name: str) -> None:

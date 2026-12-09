@@ -424,3 +424,34 @@ def test_span_fill_does_not_mutate_its_input() -> None:
     result = _span_fill(mask)
     np.testing.assert_array_equal(mask, before)
     assert result.sum() > mask.sum()
+
+
+@pytest.mark.parametrize(
+    ("lung_z", "status"),
+    [((6, 30), MaskStatus.OK), ((6, 14), MaskStatus.SHORT_EXTENT)],
+    ids=["ok", "fallback"],
+)
+def test_the_transform_is_equivariant_to_reversing_z(
+    ct_phantom: PhantomFactory, lung_z: tuple[int, int], status: MaskStatus
+) -> None:
+    """Ingestion reverses the output of listed studies instead of their input, which is only
+    valid if both give the same voxels."""
+    phantom = ct_phantom(lung_z=lung_z)
+    forward = _run(phantom)
+    backward = _run(dataclasses.replace(phantom, voxels=phantom.voxels[::-1]))
+
+    assert (forward.status, backward.status) == (status, status)
+    np.testing.assert_array_equal(backward.voxels, forward.voxels[::-1])
+    slices = phantom.voxels.shape[0]
+    assert backward.crop_z_start == slices - forward.crop_z_stop
+    assert backward.crop_z_stop == slices - forward.crop_z_start
+    for name in (
+        "crop_y_start",
+        "crop_x_start",
+        "crop_side_px",
+        "lung_volume_ml",
+        "lung_width_mm",
+        "lung_extent_z_mm",
+    ):
+        assert getattr(backward, name) is not None, name
+        assert getattr(backward, name) == getattr(forward, name), name

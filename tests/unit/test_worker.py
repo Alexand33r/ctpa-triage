@@ -11,7 +11,7 @@ import threading
 from collections.abc import Callable, Iterable
 from logging.handlers import QueueHandler
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
@@ -35,8 +35,13 @@ from ctpa_triage.ingest.worker import (
 )
 from ctpa_triage.preprocessing.spec import PreprocessSpec, spec_hash
 from ctpa_triage.preprocessing.transform import PreprocessedVolume, preprocess_volume
-from ctpa_triage.store.spec import INT16_SPEC
-from ctpa_triage.store.volume_store import RESERVED_ATTRIBUTES, read_volume
+from ctpa_triage.store.spec import INT16_SPEC, StoreSpec
+from ctpa_triage.store.volume_store import (
+    RESERVED_ATTRIBUTES,
+    FaultHook,
+    read_volume,
+    write_volume,
+)
 
 if TYPE_CHECKING:
     from conftest import PhantomStudyFactory, RangeServer, TrainStore, TrainStoreFactory
@@ -80,6 +85,7 @@ ATTRIBUTE_KEYS = {
     "patient_position",
     "instance_direction",
     "inplane_rot180",
+    "z_flipped",
     "entry_count",
     "compressed_bytes",
 }
@@ -137,6 +143,7 @@ def _task(store: TrainStore, tmp_path: Path, rank: int = 0, attempt: int = 1) ->
         entries=store.entries_of(rank).loc[:, INDEX_COLUMNS],
         preprocess_spec=SPEC,
         store_spec=INT16_SPEC,
+        z_flip=False,
     )
 
 
@@ -298,6 +305,7 @@ def test_success_stages_volume_and_run_record(
     assert result.attributes["patient_position"] is None
     assert result.attributes["instance_direction"] == 0
     assert result.attributes["inplane_rot180"] is False
+    assert result.attributes["z_flipped"] is False
     assert type(result.attributes["mask_status"]) is str
     assert result.attributes["output_z_spacing_mm"] == result.attributes["z_spacing_median_mm"]
     assert result.attributes["entry_count"] == 8
@@ -419,6 +427,39 @@ def test_the_task_spec_reaches_build_volume(
     monkeypatch.setattr(worker, "build_volume", recording)
     assert isinstance(process_study(_task(store, tmp_path)), StudySuccess)
     assert seen == [SPEC]
+
+
+def test_a_z_flip_reverses_the_stored_slices_and_keeps_the_source_attributes(
+    store: TrainStore, server: RangeServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    written: list[NDArray[np.int16]] = []
+
+    def recording(
+        staging_dir: Path,
+        voxels: NDArray[np.int16],
+        spec: StoreSpec,
+        attributes: dict[str, Any],
+        *,
+        fault: FaultHook | None,
+    ) -> None:
+        written.append(voxels)
+        write_volume(staging_dir, voxels, spec, attributes, fault=fault)
+
+    monkeypatch.setattr(worker, "write_volume", recording)
+    task = _task(store, tmp_path)
+    flipped_task = dataclasses.replace(
+        task, z_flip=True, staging_dir=task.staging_dir.with_name("s0000.run2")
+    )
+    plain, flipped = process_study(task), process_study(flipped_task)
+
+    assert isinstance(plain, StudySuccess)
+    assert isinstance(flipped, StudySuccess)
+    assert written[1].flags.c_contiguous
+    assert not written[1].flags.writeable
+    stored = read_volume(flipped_task.staging_dir).voxels
+    np.testing.assert_array_equal(stored, read_volume(task.staging_dir).voxels[::-1])
+    assert not np.array_equal(stored, stored[::-1])
+    assert flipped.attributes == {**plain.attributes, "z_flipped": True}
 
 
 def test_preprocess_failure(
