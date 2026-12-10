@@ -204,6 +204,13 @@ class InputFileMissingError(Exception):
     """
 
 
+class UnknownStudyIdError(Exception):
+    """A requested study id is not in the archive. The message names the unknown ids.
+
+    Not an ``IngestError``: it never reaches ``classify``, which maps every ingest error.
+    """
+
+
 class ZFlipListMismatchError(Exception):
     """The packaged z-flip list is not the one whose sha256 the preprocessing spec pins."""
 
@@ -227,13 +234,17 @@ class RunConfig:
     min_free_gb: float
     preprocess_spec: PreprocessSpec = DEFAULT_SPEC
     store_spec: StoreSpec = INT16_SPEC
+    study_ids: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
-        """Reject a worker count outside 1..8 and a negative limit."""
+        """Reject a worker count outside 1..8, a negative limit and ``study_ids`` together with
+        the full subset."""
         if not 1 <= self.workers <= MAX_WORKERS:
             raise ValueError(f"workers must be in 1..{MAX_WORKERS}, got {self.workers}")
         if self.limit is not None and self.limit < 0:
             raise ValueError(f"limit must not be negative, got {self.limit}")
+        if self.study_ids and self.subset is Subset.ALL:
+            raise ValueError("study_ids cannot be combined with the full subset")
 
 
 @dataclass(frozen=True)
@@ -297,7 +308,8 @@ def run_ingestion(
     progress: Callable[[ProgressSnapshot], None] | None = None,
     log_queue: LogQueue | None = None,
 ) -> RunResult:
-    """Run one ingestion over ``config.subset`` and return its exit code and counts.
+    """Run one ingestion over ``config.subset`` plus ``config.study_ids`` and return its exit code
+    and counts.
 
     Exit codes follow ADR 0003 decision 9: 0 complete with nothing quarantined, 1 inputs
     invalid, 3 complete with a study quarantined, 4 breaker or contract abort, 5 lock held, disk
@@ -407,6 +419,7 @@ def _load_inputs(config: RunConfig) -> _Inputs:
     Raises:
         ZFlipListMismatchError: the packaged z-flip list is not the one the spec pins.
         InputFileMissingError: an input file does not exist.
+        UnknownStudyIdError: a requested study id is not in the archive.
         StudySetMismatchError: the selection disagrees with the computed spans, or a study of
             the subset has no labels.
         IngestError: any planning error of the index or the labels.
@@ -436,6 +449,9 @@ def _load_inputs(config: RunConfig) -> _Inputs:
     terciles = assign_terciles(spans).to_dict()
     selected = _check_selection(pd.read_parquet(selection_path), spans)
     non_chest = load_non_chest_list().ids
+    unknown = config.study_ids - {format_study_id(rank) for rank in range(len(spans))}
+    if unknown:
+        raise UnknownStudyIdError(f"unknown study ids: {', '.join(sorted(unknown))}")
 
     studies: list[_Study] = []
     unlabelled = 0
@@ -451,12 +467,12 @@ def _load_inputs(config: RunConfig) -> _Inputs:
     for rank, (study_key, start, end, upper_bound, count, size) in enumerate(columns):
         key = str(study_key)
         in_stage1 = key in selected
-        if config.subset is Subset.STAGE1 and not in_stage1:
+        study_id = format_study_id(rank)
+        if config.subset is Subset.STAGE1 and not (in_stage1 or study_id in config.study_ids):
             continue
         if key not in groups:
             unlabelled += 1
             continue
-        study_id = format_study_id(rank)
         labels: dict[str, object] = {
             "group": groups[key],
             **{name: bool(flags[key][name]) for name in LABEL_COLUMNS},
@@ -589,7 +605,12 @@ class _Run:
         clear_directory(self.layout.tmp_dir)
         try:
             inputs = _load_inputs(self.config)
-        except (IngestError, InputFileMissingError, ZFlipListMismatchError) as error:
+        except (
+            IngestError,
+            InputFileMissingError,
+            UnknownStudyIdError,
+            ZFlipListMismatchError,
+        ) as error:
             logger.error("cannot run ingestion: %s", error)
             return RunResult(EXIT_INPUTS, _zero_states(), {}, 0)
         self.studies, self.entries = inputs.studies, inputs.entries

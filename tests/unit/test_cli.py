@@ -319,6 +319,37 @@ def test_run_rejects_out_of_range_and_unknown_values_as_usage_errors(
     assert fake.config is None
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--study-id", "s12"],
+        ["--study-id", "s0001", "--study-id", "s00012"],
+        ["--subset", "all", "--study-id", "s0001"],
+    ],
+    ids=["bad_id", "one_bad_id", "with_the_full_subset"],
+)
+def test_run_checks_study_ids_before_settings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, args: list[str]
+) -> None:
+    configure(monkeypatch, tmp_path)
+    fake = install(monkeypatch, FakeRun())
+
+    assert run_cli(*args).exit_code == 2
+    assert fake.config is None
+
+
+def test_run_passes_repeated_study_ids_as_a_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    configure_valid(monkeypatch, tmp_path)
+    fake = install(monkeypatch, FakeRun())
+    args = [value for sid in ("s0002", "s0001", "s0002") for value in ("--study-id", sid)]
+
+    assert run_cli(*args).exit_code == 0
+    assert fake.config is not None
+    assert fake.config.study_ids == frozenset({"s0001", "s0002"})
+
+
 def test_run_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     configure(
         monkeypatch,
@@ -336,6 +367,7 @@ def test_run_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     assert config.data_dir == tmp_path / "data"
     assert config.archive_url.get_secret_value() == ARCHIVE_URL
     assert config.subset is Subset.STAGE1
+    assert config.study_ids == frozenset()
     assert config.store_spec is INT16_SPEC
     assert config.workers == default_workers(2) == 3
     assert config.retry_policy is RetryPolicy.TRANSIENT
