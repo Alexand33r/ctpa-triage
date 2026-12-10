@@ -1406,3 +1406,48 @@ def test_logs_carry_neither_the_url_nor_a_study_key(
     assert "127.0.0.1" not in caplog.text
     for key in store.keys:
         assert key not in caplog.text
+
+
+def test_study_ids_extend_stage1_without_duplicates(
+    train_store: TrainStoreFactory,
+    phantom_study: PhantomStudyFactory,
+    serve: Callable[[TrainStore], RangeServer],
+) -> None:
+    store = train_store([phantom_study(seed) for seed in range(3)], stage1=[1])
+
+    result = _run(store, serve(store), study_ids=frozenset({"s0000", "s0001"}))
+
+    assert result.exit_code == 0
+    manifest = _manifest(store)
+    assert manifest["study_id"].tolist() == ["s0000", "s0001"]
+    assert manifest["state"].tolist() == ["done", "done"]
+    assert manifest["in_stage1"].tolist() == [False, True]
+
+
+def test_unknown_study_ids_exit_1_before_any_request_or_manifest_write(
+    store: TrainStore, server: RangeServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    _run(store, server, limit=0)
+    manifest, requests = _layout(store).manifest_path.read_bytes(), server.request_count
+
+    result = _run(store, server, study_ids=frozenset({"s9999", "s0000", "s0003"}))
+
+    assert result.exit_code == 1
+    assert "unknown study ids: s0003, s9999" in caplog.text
+    assert server.request_count == requests
+    assert _layout(store).manifest_path.read_bytes() == manifest
+
+
+def test_study_ids_with_the_full_subset_are_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="study_ids"):
+        RunConfig(
+            data_dir=tmp_path,
+            archive_url=SecretStr("http://example.invalid/archive.zip"),
+            subset=Subset.ALL,
+            workers=1,
+            retry_policy=RetryPolicy.TRANSIENT,
+            limit=None,
+            max_outage_seconds=1800.0,
+            min_free_gb=0.0,
+            study_ids=frozenset({"s0000"}),
+        )

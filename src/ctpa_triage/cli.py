@@ -54,6 +54,8 @@ from ctpa_triage.store.volume_store import StoreLayout, acquire_store_lock
 
 logger = logging.getLogger(__name__)
 
+STUDY_ID_PATTERN = re.compile(r"^s\d{4}$")
+
 SECONDS_PER_MINUTE = 60
 
 
@@ -95,6 +97,12 @@ def _fail(*lines: str) -> typer.Exit:
     for line in lines:
         typer.echo(line, err=True)
     return typer.Exit(code=EXIT_INPUTS)
+
+
+def _check_study_ids(study_ids: list[str] | None) -> None:
+    """Reject a ``--study-id`` value that is not ``s`` followed by four digits."""
+    if not all(STUDY_ID_PATTERN.fullmatch(value) for value in study_ids or []):
+        raise typer.BadParameter("--study-id must match s followed by four digits.")
 
 
 def _summary_lines(selection: pd.DataFrame) -> list[str]:
@@ -159,6 +167,13 @@ def run_command(
     subset: Annotated[
         Subset, typer.Option(help="Studies to ingest. The full run must be asked for.")
     ] = Subset.STAGE1,
+    study_id: Annotated[
+        list[str] | None,
+        typer.Option(
+            help="Add the study with this id (s####) to stage 1. Repeatable. "
+            "Exclusive with --subset all.",
+        ),
+    ] = None,
     store_spec: Annotated[StoreSpecChoice, typer.Option(help="Stored voxel format.")] = (
         StoreSpecChoice.INT16
     ),
@@ -185,10 +200,14 @@ def run_command(
 ) -> None:
     """Ingest the selected studies into the store, resuming from what is already there.
 
+    Each ``--study-id`` adds that study to stage 1; it cannot be combined with ``--subset all``.
     Prints one progress line every 30 s and a store summary at the end, both on stderr. The
     exit code is 0 when complete, 3 when complete with quarantined studies, 4 on an abort, 5 on
     a lock, disk or write error, and 130 when interrupted.
     """
+    if study_id and subset is Subset.ALL:
+        raise typer.BadParameter("--study-id and --subset all cannot be combined.")
+    _check_study_ids(study_id)
     try:
         settings = Settings()
     except ValidationError as error:
@@ -204,6 +223,7 @@ def run_command(
         max_outage_seconds=max_outage * SECONDS_PER_MINUTE,
         min_free_gb=min_free_gb,
         store_spec=STORE_SPECS[store_spec],
+        study_ids=frozenset(study_id or []),
     )
     layout = StoreLayout.at(settings.data_dir)
     layout.create()
@@ -274,7 +294,6 @@ def validate_command() -> None:
 
 EXIT_UNREADABLE = 3
 QC_TIMESTAMP_FORMAT = "%Y%m%dT%H%M%SZ"
-STUDY_ID_PATTERN = re.compile(r"^s\d{4}$")
 
 
 def _utc_now() -> datetime:
@@ -317,9 +336,7 @@ def qc_command(
     """
     if study_id and mask_status:
         raise typer.BadParameter("--study-id and --mask-status cannot be combined.")
-    bad_ids = [value for value in study_id or [] if not STUDY_ID_PATTERN.fullmatch(value)]
-    if bad_ids:
-        raise typer.BadParameter("--study-id must match s followed by four digits.")
+    _check_study_ids(study_id)
     try:
         settings = Settings()
     except ValidationError as error:

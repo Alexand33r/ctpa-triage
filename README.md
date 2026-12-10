@@ -35,12 +35,15 @@ Options of `ctpa-triage ingest run`:
 | Option | Default | Meaning |
 |---|---|---|
 | `--subset [stage1\|all]` | `stage1` | Which studies to ingest. The full run must be asked for. |
+| `--study-id s####` | none | Repeatable. Adds a study by id to stage 1. Cannot be combined with `--subset all`. |
 | `--store-spec [int16]` | `int16` | Stored voxel format. |
 | `--workers N` | `fetch_concurrency + 1` | Worker processes, 1 to 8. |
 | `--retry-quarantined [transient\|all\|none]` | `transient` | Which quarantined studies a rerun retries. `all` follows a code fix. |
 | `--limit N` | none | Process at most N pending studies. |
 | `--max-outage MINUTES` | 30 | How long a source outage may last before the run aborts. |
 | `--min-free-gb N` | 20 | Free disk space required at the start and before each study. |
+
+With `--study-id` the manifest covers exactly the stage-1 studies plus the given ones, and the projection in the store summary is not representative.
 
 Exit codes:
 
