@@ -169,9 +169,14 @@ ingestion runner in `docs/decisions/0003-store-layout-and-ingestion-runner.md`.
 the spec hashes and the integrity hash. It is a rebuildable snapshot, not an authority.
 
 Two commands read the store without changing it. `ctpa-triage ingest validate` checks the studies,
-their voxel hashes and the manifest. `ctpa-triage ingest qc` writes a visual QC sheet of the
-stage-1 lung crops. Both are described in the README. Measured sizes and mask outcomes of the
-stage-1 run are not recorded here yet.
+their voxel hashes and the manifest. `ctpa-triage ingest qc` writes a visual QC sheet of
+selected lung crops. Both are described in the README.
+
+The full run under preprocessing spec v3 stored 7,161 done studies and quarantined 118, all for
+`slice_geometry`. The stored size is 163,679,170,069 bytes (163.68 GB). The mask statuses of the
+done studies are `ok` 6,854, `narrow` 195, `short_extent` 55 and `implausible_volume` 57. The
+manifest column `non_chest` marks 3 studies that do not show a chest (s0707, s5011 and s5031). It
+is a label, and those studies stay in the store.
 
 ## 4. INSPECT
 

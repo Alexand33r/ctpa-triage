@@ -262,7 +262,7 @@ What was not verified is listed under "Unverified assumptions to confirm during 
 
 ## Amendments to ADR 0002
 
-Three statements in ADR 0002 are corrected here. Its file changes only with the stage-1 addendum.
+Three statements in ADR 0002 are corrected here. ADR 0002 changes only through its dated addenda (stage 1, spec v3).
 
 1. Decision 5 says the shard covers the whole study. That is only possible with shard shape
    `(ceil(n/8)*8, 384, 384)`, not `(n, 384, 384)`, because the shard shape must be a multiple of
@@ -419,6 +419,38 @@ applies, because decision 7 has no semaphore.
 
    Reason: the manifest is a snapshot that a kill leaves out of date, and the next run rebuilds it
    (decision 3).
+
+## Amendments from spec v3
+
+1. Quarantine reason. `unsupported_orientation` joins the reasons of decision 5. It is not in
+   `RETRIED_BY_DEFAULT`, so `--retry-quarantined transient` leaves it quarantined, and it is
+   retried only under `--retry-quarantined all`. `none` never retries it.
+
+   Reason: the orientation is a property of the source headers, so a rerun cannot change it. Only
+   a code fix that accepts the orientation justifies a retry.
+
+2. Manifest columns. The manifest gains `patient_position` (string, null when the header is
+   missing), `instance_direction` (int8: 1, -1 or 0), `inplane_rot180` (bool), `z_flipped` (bool)
+   and `non_chest` (bool). The first four are also attributes of the study in the store. `non_chest`
+   is only in the manifest, read from the packaged list.
+
+   Reason: they record the facts that decide the orientation corrections, so the lists can be
+   audited against the headers without reading the studies.
+
+3. Validate defect. `z_flip_mismatch` is a defect of a current study. It is reported when
+   `z_flipped` differs from membership of the packaged z-flip list, or when a study that is
+   PatientPosition HFS with convolution kernel `B` differs from that membership. Stale studies
+   are not checked. The report also counts the listed studies that are not current.
+
+   Reason: a wrong or incomplete list would otherwise leave studies upside down with no signal.
+
+4. Explicit study ids. `ingest run --study-id s####` is repeatable and adds that study to stage 1.
+   It is rejected with `--subset all`. An id that is not in the archive raises
+   `UnknownStudyIdError`, and the run exits 1 before any fetch and before the manifest is written.
+   With it, the manifest covers the stage-1 studies plus the given ones.
+
+   Reason: the pilot of spec v3 needed the 43 listed studies and the E studies outside stage 1
+   without ingesting the whole store.
 
 ## Consequences
 

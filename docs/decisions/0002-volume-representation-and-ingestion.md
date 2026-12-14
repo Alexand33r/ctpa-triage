@@ -239,3 +239,91 @@ ADR 0002", "Amendments from stage 1") and are not repeated here.
    congested one. The v2 rebuild of 200 studies took about 29 minutes. The full-run estimate is
    about 10.5 h on the home connection, against the 12 h assumed in decision 6. The full run is
    done on the home connection only.
+
+## Addendum: spec v3 (2026-12-14)
+
+Spec v3 fixes erased lungs and upside-down volumes, rotates one study in-plane and adds source
+facts to the manifest. The spec `version` is `v3`, so every study of the
+earlier spec is stale and is redone by the next run.
+
+1. Body hull fill. The body hull of a slice is the largest component above -500 HU, with its holes
+   filled, and the stored keep mask is the union of its row spans and its column spans, plus the
+   lung mask. Voxels outside the keep mask are set to `fill_hu`. The intersection of the two spans
+   was rejected.
+
+   Reason: an opening in the body outline on one side breaks the span along one axis only. The
+   intersection still loses the lung there and the union keeps it through the other axis. On a
+   synthetic 2D phantom the share of lung erased was:
+
+   | Case | v2 | Intersection | Union |
+   |---|---|---|---|
+   | Anterior gap 40 mm | 50% | 22% | 0% |
+   | Lateral gap 40 mm | 50% | 15% | 0% |
+   | Lung cut by the frame | 44% | 41% | 0% |
+
+   All three cases failed against the v2 code before the fix. The lung mask does not depend on
+   the body hull, so `mask_status` and the crop are unchanged by it.
+
+2. z-flip list. 43 RSPECT studies are stored upside down along z. They are the studies with
+   PatientPosition HFS and ConvolutionKernel exactly `B`. A blinded visual sample graded 38 of 38
+   HFS studies with kernel B upside down, and 0 of 40 kernel B studies with FFS, plus 5 of 5
+   earlier HFS studies with kernel B. The fix is an explicit packaged list of the 43 ids, not a
+   header rule. The sha256 of the list is pinned in the spec as `z_flip_list_sha256`, so a change
+   to the list changes the spec hash and redoes every study. The worker reverses z after
+   `preprocess_volume`. The transform is equivariant to reversing z, and a unit test asserts that
+   reversing the output equals reversing the input.
+
+   Reason: a header rule could flip a study that is not inverted. The cause of the inversion is
+   not known, so the rule is a verified correlate and the list is the authority.
+
+3. In-plane rotation. An `ImageOrientationPatient` of `[-1, 0, 0, 0, -1, 0]` is rotated 180
+   degrees in-plane before masking and is recorded as `inplane_rot180`. Any other orientation
+   that differs from the standard one by more than `orientation_atol` (0.05) is quarantined as
+   `unsupported_orientation`. One study is rotated: s5598, the only study with PatientPosition
+   FFP.
+
+4. `non_chest`. 3 studies (from `study_lists/rspect_non_chest.txt`) do not show a chest. This is a
+   label in the manifest, not a filter: the studies stay in the store. The list is not pinned in
+   the spec, so a change to it does not change the spec hash and needs no re-ingest.
+
+5. Pilot. The pilot ran 254 studies: stage 1 (200 studies) plus 54 further ids. The 54 are
+   exactly the 43 listed studies, s5598 and the 10 studies with erased lungs in v2 (43 + 1 + 10).
+   250 were done and 4 were quarantined as `slice_geometry`, with 0 `unsupported_orientation`.
+   The invariant gate, the flip gate and the size gate passed. The v3 to v2 stored-bytes ratio
+   was 1.005, which projects to 163.6 GB.
+
+   The voxel gate as first written compared v3 with v2 outside a 2 px band around exactly -1024
+   and failed. The resize is linear (`interpolation_order` 1), and it blends the fill edge with
+   its neighbours over several pixels, so values next to the fill are no longer exactly -1024. The
+   diagnosis over 53 studies found 0 voxels that are -1024 in v3 and not in v2, and 99.97% of the
+   differing voxels within 2 px of a v2 fill voxel. v3 keeps a superset of the v2 fill, and the
+   differences are at or next to it. This was accepted as the gate.
+
+   The independent cut-lung detector failed calibration, scoring 0.0000 for all six positives and
+   1.0000 for the negative s7009, and was replaced by the metric of the 2026-12-06 store audit.
+   That metric reproduced all 12 of its calibration rows on the v2 copies before it was used.
+
+6. Erased lungs. Of the 10 studies, 9 have a v3 erased slice fraction of 0.000. s3733 went from
+   0.289 to 0.025 (750.9 ml to 9.3 ml, 6 components inside the body), below the 0.10 threshold of
+   the audit. This is accepted as a residual.
+
+7. Full rebuild. The full run rebuilt the store in place: 7,161 done and 118 quarantined, all
+   `slice_geometry` and the same studies as v2. The stored bytes are 163,679,170,069 (163.68 GB),
+   under the 200 GB threshold of decision 5. The mask statuses of the done studies are `ok` 6,854,
+   `narrow` 195, `short_extent` 55 and `implausible_volume` 57. The post-rebuild checks gave:
+
+   - `ingest validate`: exit 0, 7,161 current studies, 0 stale, 0 defects.
+   - Invariant: `mask_status`, the crop fields and the three lung measures equal to v2 for 7,160
+     studies (s5598 excepted, because the rotation changes its crop), 0 differences.
+   - Labels: `z_flipped` True for exactly the 43 listed studies, `non_chest` True for exactly the
+     3 listed studies.
+   - Erased lungs: 103 suspects in the v2 store under the audit metric, 0 in v3.
+   - Residual inversion: a sample of 100 done studies outside the list and outside the earlier
+     samples, drawn with seed 42, was graded visually by Alexander on 2026-12-14 from the QC
+     sheet `ids-100-20261214T183849Z`. 0 were flipped and 0 were unsure. The record is
+     `post-rebuild-v3-ud-visual.md`.
+
+   Reason: the list rests on the header correlate (HFS with kernel B, graded 38 of 38 and 5 of 5)
+   and on the blinded sample of FFS studies with kernel B. 0 of 100 bounds the per-study
+   inversion rate among the other done studies at about 3% (95%, rule of three). It does not
+   prove the list complete.
