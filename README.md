@@ -45,6 +45,8 @@ Options of `ctpa-triage ingest run`:
 
 With `--study-id` the manifest covers exactly the stage-1 studies plus the given ones, and the projection in the store summary is not representative.
 
+The manifest column `non_chest` marks the studies that do not show a chest. It is a label, not a filter, and it comes from a packaged list that is not part of the preprocessing spec, so changing that list needs no re-ingest.
+
 Exit codes:
 
 | Code | Meaning |
@@ -149,6 +151,8 @@ QC sheets are derived images. They stay under the data directory and are never c
 4. Run `ctpa-triage ingest validate` again.
 
 A partial delete is safe: the runner redoes any study directory that is not a complete study.
+
+Deleting a study does not fix `z_flip_mismatch` when the z-flip list is wrong: the runner would rebuild it against the same list. Change the list file and `z_flip_list_sha256` in `preprocessing/spec.py` together. That changes the spec hash and rebuilds every study.
 
 ### Manual kill-and-resume procedure
 
