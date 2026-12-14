@@ -242,8 +242,8 @@ ADR 0002", "Amendments from stage 1") and are not repeated here.
 
 ## Addendum: spec v3 (2026-12-14)
 
-Spec v3 fixes erased lungs (defect E) and upside-down volumes (defect F), rotates one study
-in-plane and adds source facts to the manifest. The spec `version` is `v3`, so every study of the
+Spec v3 fixes erased lungs and upside-down volumes, rotates one study in-plane and adds source
+facts to the manifest. The spec `version` is `v3`, so every study of the
 earlier spec is stale and is redone by the next run.
 
 1. Body hull fill. The body hull of a slice is the largest component above -500 HU, with its holes
@@ -286,10 +286,11 @@ earlier spec is stale and is redone by the next run.
    label in the manifest, not a filter: the studies stay in the store. The list is not pinned in
    the spec, so a change to it does not change the spec hash and needs no re-ingest.
 
-5. Pilot. The pilot ran 254 studies: stage 1 (200 studies) plus 54 further ids, among them the
-   43 listed studies, s5598 and the 10 studies with erased lungs in v2 (the E studies). 250 were
-   done and 4 were quarantined as `slice_geometry`, with 0 `unsupported_orientation`. The invariant gate (below), the flip gate and the size gate
-   passed. The v3 to v2 stored-bytes ratio was 1.005, which projects to 163.6 GB.
+5. Pilot. The pilot ran 254 studies: stage 1 (200 studies) plus 54 further ids. The 54 are
+   exactly the 43 listed studies, s5598 and the 10 studies with erased lungs in v2 (43 + 1 + 10).
+   250 were done and 4 were quarantined as `slice_geometry`, with 0 `unsupported_orientation`.
+   The invariant gate, the flip gate and the size gate passed. The v3 to v2 stored-bytes ratio
+   was 1.005, which projects to 163.6 GB.
 
    The voxel gate as first written compared v3 with v2 outside a 2 px band around exactly -1024
    and failed. The resize is linear (`interpolation_order` 1), and it blends the fill edge with
@@ -317,8 +318,12 @@ earlier spec is stale and is redone by the next run.
    - Labels: `z_flipped` True for exactly the 43 listed studies, `non_chest` True for exactly the
      3 listed studies.
    - Erased lungs: 103 suspects in the v2 store under the audit metric, 0 in v3.
-   - Residual inversion: a visual sample of 100 studies outside the list and outside the earlier
-     samples, drawn with seed 42, had 0 flipped.
+   - Residual inversion: a sample of 100 done studies outside the list and outside the earlier
+     samples, drawn with seed 42, was graded visually by Alexander on 2026-12-14 from the QC
+     sheet `ids-100-20261214T183849Z`. 0 were flipped and 0 were unsure. The record is
+     `post-rebuild-v3-ud-visual.md`.
 
-   Reason: the 0 of 100 sample bounds the residual inversion outside the list at about 3% (rule
-   of three), which is the evidence that the list is complete.
+   Reason: the list rests on the header correlate (HFS with kernel B, graded 38 of 38 and 5 of 5)
+   and on the blinded sample of FFS studies with kernel B. 0 of 100 bounds the per-study
+   inversion rate among the other done studies at about 3% (95%, rule of three). It does not
+   prove the list complete.

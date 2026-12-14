@@ -262,7 +262,7 @@ What was not verified is listed under "Unverified assumptions to confirm during 
 
 ## Amendments to ADR 0002
 
-Three statements in ADR 0002 are corrected here. Its file changes only with the stage-1 addendum.
+Three statements in ADR 0002 are corrected here. ADR 0002 changes only through its dated addenda (stage 1, spec v3).
 
 1. Decision 5 says the shard covers the whole study. That is only possible with shard shape
    `(ceil(n/8)*8, 384, 384)`, not `(n, 384, 384)`, because the shard shape must be a multiple of
