@@ -17,7 +17,11 @@ dependencies = [
     "pydantic-settings>=2.16.3",
     "pydicom>=3.0.2",
     "python-gdcm>=3.2.6",
+    "scikit-learn>=1.10.0",
     "scipy>=1.18.1",
+    "torch>=2.16.0",
+    "torchvision>=0.29.2",
+    "transformers>=5.27.1",
     "typer>=0.28.0",
     "zarr>=3.4.2",
 ]
@@ -51,14 +55,16 @@ select = ["E", "W", "F", "I", "B", "UP", "N", "SIM", "RUF", "PTH", "C4", "PT"]
 strict = true
 warn_unused_ignores = true
 plugins = ["pydantic.mypy"]
+mypy_path = "tests/unit"
 files = ["src", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["gdcm", "pyarrow", "pyarrow.*"]
+module = ["gdcm", "pyarrow", "pyarrow.*", "sklearn", "sklearn.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests/unit"]
 addopts = "-ra --strict-markers --strict-config --import-mode=importlib --cov=ctpa_triage --cov-report=term-missing"
 markers = ["integration: tests that need network access or external data"]
 
