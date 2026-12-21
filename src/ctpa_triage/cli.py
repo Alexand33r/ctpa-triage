@@ -5,6 +5,7 @@ import sys
 import time
 from datetime import UTC, datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Annotated
 
 import pandas as pd
@@ -12,6 +13,10 @@ import typer
 from pydantic import ValidationError
 
 from ctpa_triage import __version__
+from ctpa_triage.eval.features import load_encoder, pick_device
+from ctpa_triage.eval.report import render_results
+from ctpa_triage.eval.run import EvalError, create_split, embed_all, run_test
+from ctpa_triage.eval.split import SplitError
 from ctpa_triage.ingest.errors import IngestError
 from ctpa_triage.ingest.index import compute_study_spans, load_zip_index
 from ctpa_triage.ingest.logs import run_logging
@@ -80,6 +85,14 @@ ingest_app = typer.Typer(
     pretty_exceptions_show_locals=False,
 )
 app.add_typer(ingest_app, name="ingest")
+
+eval_app = typer.Typer(
+    help="Frozen-embedding baseline for PE detection (ADR 0004).",
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_show_locals=False,
+)
+app.add_typer(eval_app, name="eval")
 
 
 @app.callback()
@@ -404,3 +417,57 @@ def qc_command(
     if study_ids is not None and len(report.missing) == len(study_ids):
         raise typer.Exit(code=EXIT_NOT_FOUND)
     raise typer.Exit(code=EXIT_UNREADABLE if report.unreadable else EXIT_CLEAN)
+
+
+def _settings() -> Settings:
+    try:
+        return Settings()
+    except ValidationError as error:
+        raise _fail("Missing or invalid settings:", *describe_validation_error(error)) from None
+
+
+@eval_app.command("split")
+def eval_split_command() -> None:
+    """Write the 70/15/15 study-level split once; it is never recomputed."""
+    settings = _settings()
+    try:
+        frame = create_split(settings.data_dir)
+    except (EvalError, SplitError) as error:
+        raise _fail(str(error)) from None
+    for name, count in frame["split"].value_counts().sort_index().items():
+        typer.echo(f"{name}: {count}")
+
+
+def _echo_embed_progress(done: int, total: int) -> None:
+    if done % 500 == 0 or done == total:
+        typer.echo(f"embed: {done} of {total} studies", err=True)
+
+
+@eval_app.command("embed")
+def eval_embed_command() -> None:
+    """Embed the split studies with the frozen encoder; resumes where a run stopped."""
+    settings = _settings()
+    try:
+        count = embed_all(settings.data_dir, load_encoder(pick_device()), _echo_embed_progress)
+    except (EvalError, SplitError) as error:
+        raise _fail(str(error)) from None
+    typer.echo(f"embedded {count} new studies")
+
+
+@eval_app.command("test")
+def eval_test_command(
+    report: Annotated[
+        Path | None,
+        typer.Option(help="Write the aggregate results markdown to this path."),
+    ] = None,
+) -> None:
+    """Tune on validation, score the locked test split once and print the aggregates."""
+    settings = _settings()
+    try:
+        result = run_test(settings.data_dir)
+    except (EvalError, SplitError) as error:
+        raise _fail(str(error)) from None
+    text = render_results(result)
+    if report is not None:
+        report.write_text(text)
+    typer.echo(text)
