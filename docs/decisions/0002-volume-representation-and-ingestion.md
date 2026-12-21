@@ -327,3 +327,78 @@ earlier spec is stale and is redone by the next run.
    and on the blinded sample of FFS studies with kernel B. 0 of 100 bounds the per-study
    inversion rate among the other done studies at about 3% (95%, rule of three). It does not
    prove the list complete.
+
+## Addendum: full run (2026-12-16)
+
+The facts of the full run that the stage-1 and spec v3 addenda do not record. The counts, bytes,
+mask statuses and post-rebuild checks of the spec v3 store are in the spec v3 addendum.
+
+1. Quarantine by label group. 118 of 7,279 studies are quarantined, all as `slice_geometry`, a
+   rate of 1.62%.
+
+   | Label group | Total | Done | Quarantined | Rate |
+   |---|---|---|---|---|
+   | negative | 4,911 | 4,832 | 79 | 1.61% |
+   | indeterminate | 157 | 153 | 4 | 2.55% |
+   | positive_non_critical | 1,155 | 1,134 | 21 | 1.82% |
+   | critical | 1,056 | 1,042 | 14 | 1.33% |
+   | total | 7,279 | 7,161 | 118 | 1.62% |
+
+   A chi-square test of independence between label group and quarantine gives 1.71 with 3 degrees
+   of freedom (p = 0.64). The rate is under 3% and not skewed across groups, so the condition for
+   revisiting the tolerance in stage-1 item 4 is not met, and the tolerance of 0.0001 mm and the
+   quarantine stay. The same 118 studies are quarantined under spec v3 (spec v3 item 7).
+
+   Reason: the quarantine removes 1.62% of the studies without favouring a label group, so it does
+   not bias prevalence or the comparison between groups.
+
+2. `short_extent`. This mask status first appeared in the full run, and stage 1 had none. 55 done
+   studies have it: negative 46, indeterminate 0, positive_non_critical 4 and critical 5. Their
+   lung z-extent is 10.0 to 58.8 mm (median 41.2 mm), against a minimum of 71.2 mm for `ok`. Visual
+   QC of all 55 tiles on 2026-12-06, under spec v2, found that every one covers the chest. The
+   fallback crop is kept.
+
+   Four of them (s0629, s1079, s1630 and s5441) had erased lung slabs under v2. These are covered
+   by the spec v3 fix (spec v3 items 1 and 7).
+
+   Reason: the lung mask fails on these studies, not the scan, so the fallback crop of decision 3
+   is the right outcome. `short_extent` is 84% negative (46 of 55), so the status may act as a
+   shortcut feature in evaluation.
+
+3. Throughput. Decision 6 projected about 12 hours for a rerun, and stage-1 item 7 projected about
+   10.5 hours and said the full run is done on the home connection only. That did not hold: the
+   v2 full run took several days on other networks. The rate below is the sum of `fetched_bytes`
+   divided by the time between the first and the last `completed_at` of a run. It leaves out the
+   first study's own duration and any idle gaps, so it is not a measured transfer rate.
+
+   | Run (UTC start) | Spec | Studies | Fetched bytes | First to last completed (UTC) | MB/s |
+   |---|---|---|---|---|---|
+   | 20261126T125915Z | v2, stage 1 | 196 | 12,828,649,834 | 2026-11-26 12:59:36 to 13:28:05 | 7.50 |
+   | 20261127T082739Z | v2, full | 36 | 2,506,784,642 | 2026-11-27 08:30:00 to 08:58:55 | 1.44 |
+   | 20261128T213316Z | v2, full | 5,380 | 355,454,162,437 | 2026-11-28 21:35:04 to 2026-12-01 11:15:18 | 1.60 |
+   | 20261203T002548Z | v2, full | 1,549 | 103,867,923,784 | 2026-12-03 00:27:45 to 16:28:55 | 1.80 |
+   | 20261210T080808Z | v3, pilot | 250 | 16,761,589,728 | 2026-12-10 08:10:33 to 09:35:30 | 3.29 |
+   | 20261212T140238Z | v3, rebuild | 6,911 | 457,895,930,969 | 2026-12-12 14:04:32 to 2026-12-14 14:00:35 | 2.65 |
+
+   The v2 rows are from the aggregates report of 2026-12-04, because the manifest now carries the
+   run ids of spec v3. The v3 rows are from the current manifest. A run counts only the done
+   studies it published that the manifest still attributes to it.
+
+   Reason: a rerun costs time, not money, so decision 6 stands. The time estimate holds only on the
+   home connection.
+
+4. Outage abort. The first full run (20261128T213316Z) aborted on 2026-12-01 with exit 4. At
+   12:25:59 the fourth consecutive study failed at the fetch stage with `fetch_retries_exhausted`,
+   each after 6 attempts that all ended in `ConnectError`, and breaker rule 2 of ADR 0003 started
+   an outage. Dispatch paused for 60 s and then probed the source with one study (19 probes, among
+   them s5680), and every probe failed the same way. At 12:56:00, 30 minutes after the outage
+   began, the breaker aborted with `abort_outage`, which matches the default `--max-outage` of 30
+   minutes. The run ended with 5,612 done, 88 quarantined and 1,579 pending.
+
+   The studies that failed were s5675 to s5682. Each was requeued, not quarantined, and s5680 has
+   no quarantine record. The next run (20261203T002548Z) resumed from the store, published s5680
+   on 2026-12-03 and ended with exit 3, 7,161 done, 118 quarantined and 0 pending. Validate
+   reported 7,161 current studies and 0 defects.
+
+   Reason: this is the behaviour decision 6 of ADR 0003 describes. An outage pauses and probes for
+   the whole window, a source that stays down aborts, and no study is lost to it.
