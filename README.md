@@ -4,6 +4,8 @@ Pulmonary embolism worklist prioritization on CT pulmonary angiography, with abs
 
 Status: Under active development.
 
+Ingestion: 7,161 of 7,279 RSPECT studies preprocessed under spec v3 (163.68 GB), 118 quarantined; no model results yet.
+
 Research use only. Not a medical device and not for diagnosis or patient care.
 
 ## Development

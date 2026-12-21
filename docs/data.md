@@ -314,13 +314,18 @@ INSPECT image is written to disk.
 - INSPECT labels are derived from radiology reports, not from image review.
 - Prevalence differs between datasets: 30.38% positive in RSPECT training (indeterminate studies
   counted as not positive) against 17.96% in the INSPECT test split.
-- Slice thickness is not compared between the datasets. 85% of INSPECT test studies have a
-  largest series of 1 mm or less, but the RSPECT slice thickness distribution was not measured
-  because it is not in the metadata files, so any shift remains unquantified.
+- RSPECT slice thickness is measured from the manifest of the spec v3 store (7,161 done studies):
+  the median is 1.25 mm, 4.3% of the studies are at 1.0 mm or less (305 of 7,161) and 43 studies
+  are above 2.0 mm. 85% of INSPECT test studies have a largest series of 1 mm or less. The two
+  measures are not identical: one is the slice thickness of each study, the other the thickness of
+  the largest series. The shift between the datasets is quantified. Its effect on a model is not
+  assessed here.
 - `series_metadata` has no series identifier, and 22% of INSPECT test studies have no recorded
   manufacturer; scanner-level analysis of INSPECT is therefore partial.
 - Streaming throughput was measured once, on three studies, from a home connection in Vienna, and
-  will differ on other networks.
+  will differ on other networks. The full run was network-bound: it took days on networks other
+  than the home connection (see "Addendum: full run" in
+  `docs/decisions/0002-volume-representation-and-ingestion.md`).
 
 ## 6. References
 
