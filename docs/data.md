@@ -10,7 +10,7 @@ studies used for the throughput measurement in section 3.
 |---|---|---|
 | RSPECT (RSNA-STR Pulmonary Embolism CT) | Primary: training and internal test | Metadata and archive index in hand; images read in place by range requests |
 | INSPECT (Stanford AIMI) | External validation | Metadata in hand; scans are streamed at evaluation time and never stored |
-| CAD-PE | Optional sensitivity check (CC BY 4.0) | Not yet accessed |
+| CAD-PE | Demo images for the pipeline page (CC BY) | 91 volumes held locally; 3 rendered for the demo |
 
 ## 2. RSPECT
 
@@ -177,6 +177,16 @@ The full run under preprocessing spec v3 stored 7,161 done studies and quarantin
 done studies are `ok` 6,854, `narrow` 195, `short_extent` 55 and `implausible_volume` 57. The
 manifest column `non_chest` marks 3 studies that do not show a chest (s0707, s5011 and s5031). It
 is a label, and those studies stay in the store.
+
+## CAD-PE (demo images)
+
+CAD-PE is distributed through IEEE DataPort (DOI 10.21227/9bw7-6823, https://ieee-dataport.org/open-access/cad-pe).
+The dataset page states the license as Creative Commons Attribution (checked 2026-12-28; the
+page names no version). Attribution is required and is on the demo page. The files are NRRD
+volumes and are stored under `<data_dir>/cadpe/`, never in git. Three studies (001, 003 and 005)
+are run through the unchanged spec v3 transform to make the images of `docs/demo/`. No model
+trained on RSPECT is run on CAD-PE and no prediction is shown, because serving such a model needs
+RSNA permission.
 
 ## 4. INSPECT
 

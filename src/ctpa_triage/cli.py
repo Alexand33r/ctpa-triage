@@ -13,6 +13,10 @@ import typer
 from pydantic import ValidationError
 
 from ctpa_triage import __version__
+from ctpa_triage.demo.nrrd import NrrdError, read_nrrd
+from ctpa_triage.demo.page import StudyEntry, build_page
+from ctpa_triage.demo.stages import render_stages, save_stages
+from ctpa_triage.demo.video import VideoError, render_video
 from ctpa_triage.eval.features import load_encoder, pick_device
 from ctpa_triage.eval.report import render_results
 from ctpa_triage.eval.run import EvalError, create_split, embed_all, run_test
@@ -93,6 +97,14 @@ eval_app = typer.Typer(
     pretty_exceptions_show_locals=False,
 )
 app.add_typer(eval_app, name="eval")
+
+demo_app = typer.Typer(
+    help="Build the visual pipeline demo from CAD-PE studies.",
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_show_locals=False,
+)
+app.add_typer(demo_app, name="demo")
 
 
 @app.callback()
@@ -471,3 +483,71 @@ def eval_test_command(
     if report is not None:
         report.write_text(text)
     typer.echo(text)
+
+
+CASE_PATTERN = re.compile(r"^[0-9a-z]{1,8}$")
+DEFAULT_CASES = ["001", "003", "005"]
+DEMO_DIR = Path("docs/demo")
+
+
+def _check_cases(cases: list[str]) -> None:
+    if not all(CASE_PATTERN.fullmatch(case) for case in cases):
+        raise _fail("A --case must be 1 to 8 lowercase letters or digits.")
+
+
+@demo_app.command("build")
+def demo_build_command(
+    case: Annotated[
+        list[str] | None,
+        typer.Option(help="CAD-PE case to render, such as 001. Repeatable. Default: 001 003 005."),
+    ] = None,
+    out: Annotated[Path, typer.Option(help="Output directory of the page.")] = DEMO_DIR,
+) -> None:
+    """Render the preprocessing stages of CAD-PE cases and write the static demo page.
+
+    Reads ``<data_dir>/cadpe/images/<case>.nrrd`` and writes ``index.html`` and
+    ``img/<case>/<stage>.png`` under ``--out``. No RSPECT image is used.
+    """
+    cases = case or DEFAULT_CASES
+    _check_cases(cases)
+    settings = _settings()
+    entries: list[StudyEntry] = []
+    for name in cases:
+        path = settings.data_dir / "cadpe" / "images" / f"{name}.nrrd"
+        try:
+            volume = read_nrrd(path)
+        except (OSError, NrrdError) as error:
+            raise _fail(f"{name}: cannot read the study ({type(error).__name__})") from None
+        result = render_stages(volume)
+        save_stages(result, out / "img" / name)
+        entries.append(
+            StudyEntry(name, result.status, result.slice_index, result.slices, result.stored_slices)
+        )
+        typer.echo(f"{name}: {result.status}")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "index.html").write_text(build_page(entries))
+    typer.echo(f"wrote {out / 'index.html'}")
+
+
+@demo_app.command("video")
+def demo_video_command(
+    case: Annotated[
+        list[str] | None,
+        typer.Option(help="CAD-PE case to include. Repeatable. Default: 001 003 005."),
+    ] = None,
+    source: Annotated[Path, typer.Option(help="Directory written by `demo build`.")] = DEMO_DIR,
+    out: Annotated[
+        Path | None,
+        typer.Option(help="Output mp4. Default: <data_dir>/cadpe/demo/pipeline-walkthrough.mp4."),
+    ] = None,
+) -> None:
+    """Render the walkthrough video from the stage images; it stays under the data directory."""
+    cases = case or DEFAULT_CASES
+    _check_cases(cases)
+    settings = _settings()
+    target = out or settings.data_dir / "cadpe" / "demo" / "pipeline-walkthrough.mp4"
+    try:
+        seconds = render_video(source, cases, target)
+    except VideoError as error:
+        raise _fail(str(error)) from None
+    typer.echo(f"wrote {target.name}: {seconds:.0f} s")
