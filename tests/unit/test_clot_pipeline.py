@@ -335,3 +335,40 @@ def test_cli_clot_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     for args in (["prepare"], ["train", "--fold", "0"], ["evaluate", "--method", "rule"]):
         assert runner.invoke(app, ["clot", *args]).exit_code == 1
     assert Case("a", tmp_path, tmp_path).case_id == "a"
+
+
+def test_export_cases_and_viewer_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ctpa_triage.clot.export import export_case, export_cases, predicted_mask
+    from ctpa_triage.demo.page import StudyEntry, build_page
+
+    derived = Derived(tmp_path / "data")
+    write_prepared(derived.prep, ["001", "002"])
+    derived.pred.mkdir(parents=True)
+    case = synthetic_case("001", clots=2, seed=0)
+    probability = (case.labels > 0).astype(np.float32) * 0.9
+    np.savez_compressed(derived.pred / "001.npz", probability=probability.astype(np.float16))
+    np.savez_compressed(derived.pred / "002.npz", probability=np.zeros((32, 32, 32), np.float16))
+    out = tmp_path / "3d"
+    findings = export_cases(derived.prep, derived.pred, ["001", "002"], out)
+    assert findings[0]["model_clots"] == 2
+    assert findings[0]["reference_found"] == findings[0]["reference_clots"]
+    assert findings[1]["reference_clots"] == 1
+    assert (out / "001" / "truth.nii.gz").stat().st_size > 0
+    assert (out / "findings.json").is_file()
+    assert predicted_mask(probability).max() == 2
+    assert export_case(case, probability, tmp_path / "x")["case_id"] == "001"
+    page = build_page([StudyEntry("001", "ok", 1, 2, 2)], findings)
+    assert "niivue.umd.js" in page
+    assert "Load 3D viewer" in page
+    assert "<script" not in build_page([StudyEntry("001", "ok", 1, 2, 2)])
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CTPA_ARCHIVE_URL", "https://archive.invalid/x.zip")
+    monkeypatch.setenv("CTPA_DATA_DIR", str(tmp_path / "data"))
+    runner = CliRunner()
+    done = runner.invoke(app, ["clot", "export", "--case", "001", "--out", str(tmp_path / "o")])
+    assert "exported 1 scans" in done.output
+    assert (
+        runner.invoke(app, ["clot", "export", "--case", "zzz", "--out", str(tmp_path)]).exit_code
+        == 1
+    )

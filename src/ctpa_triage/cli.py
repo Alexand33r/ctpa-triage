@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import re
@@ -14,6 +15,7 @@ from pydantic import ValidationError
 
 from ctpa_triage import __version__
 from ctpa_triage.clot.data import ClotDataError, mask_filename
+from ctpa_triage.clot.export import export_cases
 from ctpa_triage.clot.run import (
     METHODS,
     Derived,
@@ -547,7 +549,9 @@ def demo_build_command(
         )
         typer.echo(f"{name}: {result.status}")
     out.mkdir(parents=True, exist_ok=True)
-    (out / "index.html").write_text(build_page(entries))
+    findings_path = out / "3d" / "findings.json"
+    findings = json.loads(findings_path.read_text()) if findings_path.is_file() else None
+    (out / "index.html").write_text(build_page(entries, findings))
     typer.echo(f"wrote {out / 'index.html'}")
 
 
@@ -640,3 +644,22 @@ def clot_report_command(
     settings = _settings()
     out.write_text(build_report(Derived(settings.data_dir)))
     typer.echo(f"wrote {out}")
+
+
+@clot_app.command("export")
+def clot_export_command(
+    case: Annotated[
+        list[str] | None,
+        typer.Option(help="Held-out scan to export. Repeatable. Default: 001 003 005."),
+    ] = None,
+    out: Annotated[Path, typer.Option(help="Output directory.")] = DEMO_DIR / "3d",
+) -> None:
+    """Write NIfTI volumes and findings of scans scored by `clot evaluate --method model`."""
+    cases = case or DEFAULT_CASES
+    _check_cases(cases)
+    derived = Derived(_settings().data_dir)
+    try:
+        findings = export_cases(derived.prep, derived.pred, cases, out)
+    except (ClotDataError, OSError) as error:
+        raise _fail(f"cannot export ({type(error).__name__})") from None
+    typer.echo(f"exported {len(findings)} scans to {out}")
