@@ -56,10 +56,10 @@ tables with the failure breakdown by mask status, slice thickness and kernel are
 
 ## Visual demo
 
-[docs/demo/index.html](docs/demo/index.html) walks three openly licensed CAD-PE studies through
+[The live demo](https://alexand33r.github.io/ctpa-triage/demo/) walks three openly licensed CAD-PE studies through
 every preprocessing stage (raw slice, value clip, lung mask, body fill, crop, final image) and
-shows the aggregate results as charts. It contains no RSPECT image and no model prediction. Open
-the file in a browser; a hosted version waits on enabling GitHub Pages. Rebuild it with
+shows the aggregate results as charts. It contains no RSPECT image and no model prediction. The
+source is `docs/demo/index.html`. Rebuild it with
 `ctpa-triage demo build`; `ctpa-triage demo video` renders a walkthrough mp4 under the data
 directory. Demo images: CAD-PE, CC BY, DOI 10.21227/9bw7-6823.
 
