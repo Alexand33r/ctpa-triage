@@ -1,0 +1,26 @@
+[
+ {
+  "case_id": "001",
+  "reference_clots": 6,
+  "reference_volume_ml": 72.8,
+  "model_clots": 17,
+  "model_volume_ml": 89.4,
+  "reference_found": 3
+ },
+ {
+  "case_id": "003",
+  "reference_clots": 3,
+  "reference_volume_ml": 2.6,
+  "model_clots": 18,
+  "model_volume_ml": 17.4,
+  "reference_found": 2
+ },
+ {
+  "case_id": "005",
+  "reference_clots": 13,
+  "reference_volume_ml": 20.7,
+  "model_clots": 13,
+  "model_volume_ml": 51.1,
+  "reference_found": 10
+ }
+]

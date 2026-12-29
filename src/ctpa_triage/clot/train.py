@@ -126,7 +126,7 @@ def validation_dice(
     device: torch.device,
     config: TrainConfig,
 ) -> float:
-    """Return the mean voxel Dice at probability 0.5 over scans that contain clots."""
+    """Return the mean soft Dice (probabilities, no threshold) over scans that contain clots."""
     scores = []
     for case in cases:
         truth = case.labels > 0
