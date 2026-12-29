@@ -47,3 +47,4 @@ mlartifacts/
 *.zip
 *.csv
 *.html
+!docs/demo/index.html
