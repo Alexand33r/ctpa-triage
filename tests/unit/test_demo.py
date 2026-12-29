@@ -57,6 +57,12 @@ def volume_of(factory: PhantomFactory, **options: Any) -> NrrdVolume:
     )
 
 
+def test_read_nrrd_raw_encoding(tmp_path: Path) -> None:
+    voxels = np.arange(24, dtype=np.int16).reshape(2, 3, 4)
+    write_nrrd(tmp_path / "r.nrrd", voxels, encoding="raw", payload=voxels.astype("<i2").tobytes())
+    assert np.array_equal(read_nrrd(tmp_path / "r.nrrd").voxels, voxels)
+
+
 def test_read_nrrd_round_trip(tmp_path: Path) -> None:
     voxels = np.arange(2 * 3 * 4, dtype=np.int16).reshape(2, 3, 4)
     write_nrrd(tmp_path / "a.nrrd", voxels)
@@ -72,7 +78,7 @@ def test_read_nrrd_round_trip(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
-        ({"encoding": "raw"}, "gzip"),
+        ({"encoding": "ascii"}, "raw encodings"),
         ({"sizes": "4 3"}, "three positive"),
         ({"sizes": "4 3 0"}, "three positive"),
         ({"sizes": "4 3 5"}, "does not match"),

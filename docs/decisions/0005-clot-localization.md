@@ -1,0 +1,75 @@
+# 5. Clot localization on CAD-PE
+
+Date: 2026-12-29
+
+## Status
+
+Accepted
+
+## Context
+
+RSPECT terms forbid publishing models trained on it. CAD-PE is licensed under Creative Commons
+Attribution and ships a radiologist mask of every embolus, so a model trained on it may be shown
+publicly. This step builds a 3D clot segmentation model on CAD-PE and evaluates it as clot
+detection. It is localization, not triage: the CAD-PE scans are selected for PE, so the task has
+no negative cases to rank. Two of the 91 reference masks are empty (scans 002 and 031); they are
+kept as clot-free scans and can only produce false positives. The 89 other scans hold 317 labelled
+clots, one label per clot instance (each label is a single 26-connected component).
+
+## Decisions
+
+1. Data. All 91 scans are used. Image and mask pair by file name (`001` with `0001RefStd`, `e0032`
+   with `e0032RefStd`) and agree in shape and spacing. The spec v3 transform produces the lung
+   crop. The clot labels get the same z crop, square window and in-plane resize, then image and
+   labels are resampled to a 1.5 mm isotropic model grid. A clot is a label instance. Labels are
+   downsampled by area averaging with a threshold of 0.5 times the smallest zoom factor, so small
+   clots survive; a clot that still vanishes is recorded as lost and counts as missed.
+2. Folds. 5-fold cross-validation at scan level (CAD-PE has one scan per patient), seed 42: the
+   scan ids are sorted, shuffled with the seed and dealt round robin. The folds are written once
+   to `<data_dir>/cadpe/derived/folds.json` and never recomputed. For fold k, fold k is the test
+   set, fold (k+1) mod 5 is the validation set that selects the epoch, and the rest train.
+3. Model. MONAI 3D U-Net (5 levels, 16 to 256 channels, 2 residual units per level), one input
+   channel (the HU window -150 to 450 scaled to 0 to 1), one output logit. Loss: Dice plus binary
+   cross entropy. Training on 96 x 96 x 96 patches, half centred on a clot voxel, with flips and
+   small intensity jitter; AdamW, cosine schedule, trained on Apple MPS with a checkpoint every
+   epoch and resume. Inference: sliding window with 50% overlap over the whole lung crop.
+   Runs are tracked with MLflow in a local file store under the data directory.
+4. Candidates. Voxels above probability 0.2 are grouped into 26-connected components of at
+   least 3 voxels. A candidate's score is its maximum probability.
+5. Detection rule. A reference clot is detected when any candidate overlaps it by at least one
+   voxel. Several candidates on one clot count once and add no false positive. A candidate that
+   overlaps no reference clot is a false positive. Evaluation is on the model grid.
+6. Metrics. Sensitivity per clot at 1, 2 and 4 false positives per scan (FROC, in the style of the
+   CAD-PE challenge), and Dice of detected clots against the union of the candidates that
+   overlap them. Each fold gives its own value; the report is the mean and the standard deviation
+   over the 5 folds, plus a pooled FROC curve.
+7. Baseline. An intensity rule: voxels of soft-tissue density (0 to 150 HU) that lie inside
+   contrast-filled vessels (smoothed density above 180 HU, closed by a ball of 3 voxels), inside
+   the lung crop. It has no training and is scored on the same folds.
+8. Failure analysis. Sensitivity by clot volume tertile (in the source scan, in mm3) and by
+   location: a clot is central when its centroid lies within half of the lung crop's half-extent
+   of the crop centre (normalised Euclidean distance below 0.5), else peripheral. Missed and
+   false positive examples in words and rendered images.
+9. Weights. Fold weights stay under the data directory and are published on a GitHub Release,
+   never in git, with attribution to CAD-PE.
+
+## Licenses checked on 2026-12-29
+
+| Item | License | Where checked |
+|---|---|---|
+| CAD-PE data | Creative Commons Attribution | IEEE DataPort page |
+| MONAI 1.6 (code) | Apache-2.0 | PyPI metadata |
+| MLflow 3 (code) | Apache-2.0 | PyPI metadata |
+| PyTorch | BSD-style | PyPI metadata |
+| niivue (3D viewer) | BSD-2-Clause | npm registry and repository |
+| nnU-Net v2 (code) | Apache-2.0 | PyPI metadata |
+| TotalSegmentator (code) | Apache-2.0 | PyPI metadata |
+
+## Consequences
+
+- The result is localization on scans that all contain emboli. It says nothing about how often
+  the model raises false alarms on scans without PE beyond the two clot-free masks.
+- At 1.5 mm, the smallest peripheral clots may be lost to resampling; this is counted.
+- The model is trained on few scans (about 55 per fold). A modest number is expected.
+- CAD-PE and RSPECT are separate: nothing trained on CAD-PE is evaluated on RSPECT, and the
+  RSPECT triage result is shown only as a chart.
