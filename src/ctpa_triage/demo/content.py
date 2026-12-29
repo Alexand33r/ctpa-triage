@@ -36,6 +36,12 @@ STAGES: tuple[tuple[str, str, str], ...] = (
         "6. Final image",
         "The slice is resized to 384 by 384 pixels. This is what is stored and what a model sees.",
     ),
+    (
+        "clots",
+        "7. Radiologist clot marking",
+        "The blue-green area is where a radiologist marked a blood clot (pulmonary embolus) in "
+        "this scan. It is real ground truth from the dataset, not a model prediction.",
+    ),
 )
 
 # Aggregates of the RSPECT full run (docs/data.md) and the test baseline (docs/results.md).

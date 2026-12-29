@@ -121,8 +121,13 @@ def test_read_nrrd_ignores_comments_and_defaults_endian(tmp_path: Path) -> None:
 
 
 def test_stages_render_all_six(ct_phantom: PhantomFactory, tmp_path: Path) -> None:
-    result = render_stages(volume_of(ct_phantom))
+    volume = volume_of(ct_phantom)
+    labels = np.zeros(volume.voxels.shape, dtype=np.uint32)
+    labels[18:24, 60:68, 60:68] = 1
+    result = render_stages(volume, labels)
     assert tuple(result.images) == STAGE_KEYS
+    assert not np.array_equal(result.images["final"], result.images["clots"])
+    assert result.slice_index in range(18, 24) or result.stored_slices > 0
     assert result.status == "ok"
     for image in result.images.values():
         assert image.shape == (DISPLAY_SIZE, DISPLAY_SIZE, 3)
@@ -135,7 +140,8 @@ def test_stages_render_all_six(ct_phantom: PhantomFactory, tmp_path: Path) -> No
 
 
 def test_stages_without_lungs_fall_back(ct_phantom: PhantomFactory) -> None:
-    result = render_stages(volume_of(ct_phantom, lungs=(), trachea=False, bowel=False))
+    volume = volume_of(ct_phantom, lungs=(), trachea=False, bowel=False)
+    result = render_stages(volume, np.zeros(volume.voxels.shape, dtype=np.uint32))
     assert result.status == "no_component"
     assert result.stored_slices == result.slices
 
@@ -207,7 +213,7 @@ def test_scenes_and_video(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
 
     monkeypatch.setattr("subprocess.Popen", popen)
     seconds = render_video(tmp_path, ["001"], tmp_path / "out" / "v.mp4")
-    assert seconds == pytest.approx(4.0 + 6 * 2.5 + 5.0)
+    assert seconds == pytest.approx(4.0 + len(STAGES) * 2.5 + 5.0)
     assert captured[0][0] == "ffmpeg"
     assert captured[0][-1].endswith("v.mp4")
     frame_bytes = WIDTH * HEIGHT * 3
@@ -246,15 +252,16 @@ def test_cli_build_and_video(
     images = data / "cadpe" / "images"
     images.mkdir(parents=True)
     phantom = ct_phantom()
+    directions = (
+        f"({phantom.column_spacing_mm},0,0) ({0},{phantom.row_spacing_mm},0) "
+        f"(0,0,{phantom.z_spacing_mm})"
+    )
     for name in ("001", "003"):
-        write_nrrd(
-            images / f"{name}.nrrd",
-            phantom.voxels,
-            directions=(
-                f"({phantom.column_spacing_mm},0,0) ({0},{phantom.row_spacing_mm},0) "
-                f"(0,0,{phantom.z_spacing_mm})"
-            ),
-        )
+        write_nrrd(images / f"{name}.nrrd", phantom.voxels, directions=directions)
+    masks = data / "cadpe" / "rs"
+    masks.mkdir()
+    for file in ("0001RefStd", "0003RefStd"):
+        write_nrrd(masks / f"{file}.nrrd", np.zeros_like(phantom.voxels), directions=directions)
     runner = CliRunner()
     built = runner.invoke(app, ["demo", "build", "--case", "001", "--case", "003"])
     assert built.exit_code == 0
@@ -289,6 +296,10 @@ def test_cli_demo_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     failed = runner.invoke(app, ["demo", "build", "--case", "001"])
     assert failed.exit_code == 1
     assert "cannot read" in failed.output
+    write_nrrd(bad / "002.nrrd", np.zeros((2, 3, 4), dtype=np.int16))
+    no_mask = runner.invoke(app, ["demo", "build", "--case", "002"])
+    assert no_mask.exit_code == 1
+    assert "clot mask" in no_mask.output
     assert runner.invoke(app, ["demo", "video", "--case", "001"]).exit_code == 1
     monkeypatch.delenv("CTPA_DATA_DIR")
     assert runner.invoke(app, ["demo", "build"]).exit_code == 1
