@@ -13,7 +13,7 @@ import typer
 from pydantic import ValidationError
 
 from ctpa_triage import __version__
-from ctpa_triage.clot.data import ClotDataError
+from ctpa_triage.clot.data import ClotDataError, mask_filename
 from ctpa_triage.clot.run import (
     METHODS,
     Derived,
@@ -23,7 +23,7 @@ from ctpa_triage.clot.run import (
     train_one,
 )
 from ctpa_triage.clot.train import TrainConfig
-from ctpa_triage.demo.nrrd import NrrdError, read_nrrd
+from ctpa_triage.demo.nrrd import NrrdError, read_labels, read_nrrd
 from ctpa_triage.demo.page import StudyEntry, build_page
 from ctpa_triage.demo.stages import render_stages, save_stages
 from ctpa_triage.demo.video import VideoError, render_video
@@ -536,7 +536,11 @@ def demo_build_command(
             volume = read_nrrd(path)
         except (OSError, NrrdError) as error:
             raise _fail(f"{name}: cannot read the study ({type(error).__name__})") from None
-        result = render_stages(volume)
+        try:
+            labels, _ = read_labels(settings.data_dir / "cadpe" / "rs" / mask_filename(name))
+        except (OSError, NrrdError) as error:
+            raise _fail(f"{name}: cannot read the clot mask ({type(error).__name__})") from None
+        result = render_stages(volume, labels)
         save_stages(result, out / "img" / name)
         entries.append(
             StudyEntry(name, result.status, result.slice_index, result.slices, result.stored_slices)

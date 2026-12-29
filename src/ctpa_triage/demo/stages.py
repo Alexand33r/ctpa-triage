@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 from PIL import Image
 from scipy import ndimage
 
+from ctpa_triage.clot.data import crop_labels
 from ctpa_triage.demo.nrrd import NrrdVolume
 from ctpa_triage.preprocessing.masks import body_mask, lung_mask
 from ctpa_triage.preprocessing.spec import DEFAULT_SPEC, PreprocessSpec
@@ -21,7 +22,8 @@ DISPLAY_SIZE = 384
 RAW_WINDOW = (-1024, 3071)
 LUNG = np.array([230, 60, 60], dtype=np.float32)
 CROP_BOX = (255, 200, 0)
-STAGE_KEYS = ("raw", "hu_clip", "lung_mask", "body_fill", "square_crop", "final")
+STAGE_KEYS = ("raw", "hu_clip", "lung_mask", "body_fill", "square_crop", "final", "clots")
+CLOT_COLOUR = np.array([0, 220, 255], dtype=np.float32)
 
 
 @dataclass(frozen=True)
@@ -47,9 +49,11 @@ def _upsample(
     return bigger[: shape[0], : shape[1]]
 
 
-def _tint(rgb: NDArray[np.float32], mask: NDArray[np.bool_]) -> NDArray[np.float32]:
+def _tint(
+    rgb: NDArray[np.float32], mask: NDArray[np.bool_], colour: NDArray[np.float32] = LUNG
+) -> NDArray[np.float32]:
     tinted = rgb.copy()
-    tinted[mask] = 0.55 * rgb[mask] + 0.45 * LUNG
+    tinted[mask] = 0.45 * rgb[mask] + 0.55 * colour
     return tinted
 
 
@@ -72,8 +76,14 @@ def _display(rgb: NDArray[np.float32]) -> NDArray[np.uint8]:
     return np.asarray(image.resize((DISPLAY_SIZE, DISPLAY_SIZE), Image.Resampling.LANCZOS))
 
 
-def render_stages(volume: NrrdVolume, spec: PreprocessSpec = DEFAULT_SPEC) -> StageResult:
-    """Render the six stages on the middle slice of the lung crop."""
+def render_stages(
+    volume: NrrdVolume, labels: NDArray[np.uint32], spec: PreprocessSpec = DEFAULT_SPEC
+) -> StageResult:
+    """Render the stages on one slice of the lung crop, with the radiologist's clot marking.
+
+    The slice is the one with the most marked clot voxels, else the middle slice. The last stage
+    overlays the radiologist's mask on the final crop: ground truth, not a model prediction.
+    """
     result = preprocess_volume(
         volume.voxels,
         row_spacing_mm=volume.row_spacing_mm,
@@ -81,7 +91,12 @@ def render_stages(volume: NrrdVolume, spec: PreprocessSpec = DEFAULT_SPEC) -> St
         z_spacing_mm=volume.z_spacing_mm,
         spec=spec,
     )
-    index = (result.crop_z_start + result.crop_z_stop) // 2
+    cropped = crop_labels(labels, result, spec)
+    area = (cropped > 0).sum(axis=(1, 2))
+    if area.max() > 0:
+        index = result.crop_z_start + int(area.argmax())
+    else:
+        index = (result.crop_z_start + result.crop_z_stop) // 2
     raw = volume.voxels[index]
     rows, columns = raw.shape
     clipped = np.clip(raw, spec.hu_min, spec.hu_max).astype(np.float32)
@@ -113,6 +128,9 @@ def render_stages(volume: NrrdVolume, spec: PreprocessSpec = DEFAULT_SPEC) -> St
         "body_fill": _display(masked_view),
         "square_crop": _display(_outline(masked_view, top, left, side)),
         "final": _display(_grey(final, *window)),
+        "clots": _display(
+            _tint(_grey(final, *window), cropped[index - result.crop_z_start] > 0, CLOT_COLOUR)
+        ),
     }
     return StageResult(
         images=images,
