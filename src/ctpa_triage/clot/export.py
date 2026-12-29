@@ -9,7 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ctpa_triage.clot.data import MODEL_MM, PreparedCase
-from ctpa_triage.clot.froc import OPERATING_THRESHOLD, find_candidates
+from ctpa_triage.clot.froc import CANDIDATE_THRESHOLD, find_candidates
 
 WINDOW_HU = (-150.0, 450.0)
 ML_PER_MM3 = 1e-3
@@ -21,8 +21,8 @@ def _save(array: NDArray[np.uint8], path: Path) -> None:
 
 
 def predicted_mask(probability: NDArray[np.float32]) -> NDArray[np.uint8]:
-    """Return the model's clots: components above the operating threshold, labelled 1..n."""
-    return np.asarray(find_candidates(probability, OPERATING_THRESHOLD).labels, dtype=np.uint8)
+    """Return the regions the model flags: components above the candidate threshold, 1..n."""
+    return np.asarray(find_candidates(probability, CANDIDATE_THRESHOLD).labels, dtype=np.uint8)
 
 
 def export_case(

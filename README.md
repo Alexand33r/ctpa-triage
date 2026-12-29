@@ -5,6 +5,13 @@ data pipeline for 7,161 CT studies and an honest first model result.
 
 Research use only. Not a medical device and not for diagnosis or patient care.
 
+**New: clot localization.** A 3D U-Net trained on CAD-PE finds about half of radiologist-marked
+clots at one false alarm per scan (5-fold cross-validation, sensitivity 0.52 ± 0.11; 0.93 for
+large clots, 0.28 for small). This is localization on scans that all contain clots, not triage.
+[Live 3D demo](https://alexand33r.github.io/ctpa-triage/demo/) ·
+[results](docs/clot-results.md) · [model card](docs/model-card.md) ·
+[ADR 0005](docs/decisions/0005-clot-localization.md)
+
 ## Problem
 
 A radiologist reads CTPA studies in the order they arrive. A PE found late is a patient who waited.
@@ -86,6 +93,8 @@ ctpa-triage ingest plan && ctpa-triage ingest run --subset all   # needs the arc
 ctpa-triage eval split
 ctpa-triage eval embed
 ctpa-triage eval test --report docs/results.md
+ctpa-triage clot prepare && ctpa-triage clot train --fold 0   # folds 0 to 4, needs CAD-PE
+ctpa-triage clot evaluate --method model && ctpa-triage clot report
 ```
 
 Settings come from `CTPA_ARCHIVE_URL` and `CTPA_DATA_DIR` in a `.env` file. The ingestion

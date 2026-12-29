@@ -198,7 +198,7 @@ def viewer_section(findings: list[dict[str, object]]) -> str:
             "<canvas></canvas></div>"
             f'<p class="findings"><b>Findings (research only, computed from the masks):</b> the '
             f"radiologist marked {item['reference_clots']} clots, {item['reference_volume_ml']} ml "
-            f"in total. The model outlined {item['model_clots']} regions, "
+            f"in total. The model flagged {item['model_clots']} regions, "
             f"{item['model_volume_ml']} ml, and overlapped {item['reference_found']} of the "
             f"{item['reference_clots']} marked clots.</p>"
         )
