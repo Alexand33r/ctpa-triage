@@ -349,26 +349,55 @@ def test_export_cases_and_viewer_page(tmp_path: Path, monkeypatch: pytest.Monkey
     np.savez_compressed(derived.pred / "001.npz", probability=probability.astype(np.float16))
     np.savez_compressed(derived.pred / "002.npz", probability=np.zeros((32, 32, 32), np.float16))
     out = tmp_path / "3d"
-    findings = export_cases(derived.prep, derived.pred, ["001", "002"], out)
+    findings = export_cases(derived.prep, derived.pred, ["001", "002"], out, lambda _c: 0.5)
     assert findings[0]["model_clots"] == 2
     assert findings[0]["reference_found"] == findings[0]["reference_clots"]
     assert findings[1]["reference_clots"] == 1
     assert (out / "001" / "truth.nii.gz").stat().st_size > 0
     assert (out / "findings.json").is_file()
-    assert predicted_mask(probability).max() == 2
-    assert export_case(case, probability, tmp_path / "x")["case_id"] == "001"
+    assert predicted_mask(probability, 0.5).max() == 2
+    assert predicted_mask(probability, 0.95).max() == 0
+    assert export_case(case, probability, tmp_path / "x", 0.5)["case_id"] == "001"
     page = build_page([StudyEntry("001", "ok", 1, 2, 2)], findings)
     assert "niivue.umd.js" in page
-    assert "Load 3D viewer" in page
+    assert "Radiologist clots" in page
+    assert "false positive per scan" in page
     assert "<script" not in build_page([StudyEntry("001", "ok", 1, 2, 2)])
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CTPA_ARCHIVE_URL", "https://archive.invalid/x.zip")
     monkeypatch.setenv("CTPA_DATA_DIR", str(tmp_path / "data"))
     runner = CliRunner()
+    monkeypatch.setattr(cli_module, "operating_threshold", lambda *_a: 0.5)
     done = runner.invoke(app, ["clot", "export", "--case", "001", "--out", str(tmp_path / "o")])
     assert "exported 1 scans" in done.output
     assert (
         runner.invoke(app, ["clot", "export", "--case", "zzz", "--out", str(tmp_path)]).exit_code
         == 1
     )
+
+
+def test_operating_threshold_ignores_the_scans_own_fold(tmp_path: Path) -> None:
+    from ctpa_triage.clot.run import operating_threshold
+
+    derived = Derived(tmp_path)
+    derived.folds.parent.mkdir(parents=True)
+    derived.folds.write_text(json.dumps({"a": 0, "b": 1}))
+
+    def case(case_id: str, fp: float) -> dict[str, object]:
+        return {
+            "case_id": case_id,
+            "clot_ids": [1],
+            "clot_scores": [0.9],
+            "clot_volumes_mm3": [10.0],
+            "clot_central": [True],
+            "fp_scores": [fp],
+            "dice": [],
+        }
+
+    for fold, fp in ((0, 0.99), (1, 0.3)):
+        path = derived.result_path("model", fold)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"fold": fold, "cases": [case("x", fp)]}))
+    assert operating_threshold(derived, "a", 1) == pytest.approx(0.3)
+    assert operating_threshold(derived, "b", 1) == pytest.approx(0.9)

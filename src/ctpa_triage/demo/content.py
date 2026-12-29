@@ -58,3 +58,18 @@ ATTRIBUTION = (
     "(CC BY), https://ieee-dataport.org/open-access/cad-pe, DOI 10.21227/9bw7-6823. "
     "The images were resampled and cropped by this project's preprocessing."
 )
+
+# Localization results on CAD-PE (docs/clot-results.md): mean over the 5 test folds.
+LOCALIZATION = (
+    ("1 false positive per scan", 0.52),
+    ("2 false positives per scan", 0.56),
+    ("4 false positives per scan", 0.62),
+)
+LOCALIZATION_RULE = 0.00
+CLOT_GROUPS = (
+    ("Large clots", 0.93),
+    ("Central clots", 0.72),
+    ("Medium clots", 0.38),
+    ("Peripheral clots", 0.34),
+    ("Small clots", 0.28),
+)
