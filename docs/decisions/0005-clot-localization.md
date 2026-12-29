@@ -46,9 +46,10 @@ clots, one label per clot instance (each label is a single 26-connected componen
 7. Baseline. An intensity rule: voxels of soft-tissue density (0 to 150 HU) that lie inside
    contrast-filled vessels (smoothed density above 180 HU, closed by a ball of 3 voxels), inside
    the lung crop. It has no training and is scored on the same folds.
-8. Failure analysis. Clot volume tertiles and central against peripheral (the 25% of lung
-   crop voxels closest to the hilum counted as central), missed and false positive examples
-   in words and rendered images.
+8. Failure analysis. Sensitivity by clot volume tertile (in the source scan, in mm3) and by
+   location: a clot is central when its centroid lies within half of the lung crop's half-extent
+   of the crop centre (normalised Euclidean distance below 0.5), else peripheral. Missed and
+   false positive examples in words and rendered images.
 9. Weights. Fold weights stay under the data directory and are published on a GitHub Release,
    never in git, with attribution to CAD-PE.
 

@@ -1,0 +1,109 @@
+import numpy as np
+import pytest
+from clot_helpers import labels_with_clots
+
+from ctpa_triage.clot.froc import (
+    Candidates,
+    CaseResult,
+    evaluate_case,
+    find_candidates,
+    froc_curve,
+    sensitivity_at,
+    summarize,
+    threshold_at,
+)
+
+
+def probability(shape: tuple[int, int, int] = (20, 20, 20)) -> np.ndarray:
+    return np.zeros(shape, dtype=np.float32)
+
+
+def test_find_candidates_scores_and_size_filter() -> None:
+    prob = probability()
+    prob[2:5, 2:5, 2:5] = 0.9
+    prob[10, 10, 10] = 0.95
+    prob[15:18, 15, 15] = 0.3
+    found = find_candidates(prob)
+    assert found.scores.tolist() == pytest.approx([0.9, 0.3])
+    assert set(np.unique(found.labels)) == {0, 1, 2}
+    none = find_candidates(probability())
+    assert none.scores.size == 0
+    assert find_candidates(prob, threshold=0.5).scores.tolist() == pytest.approx([0.9])
+
+
+def result_for(
+    prob: np.ndarray, reference: np.ndarray, lost: list[int] | None = None
+) -> CaseResult:
+    return evaluate_case(
+        "c",
+        reference,
+        find_candidates(prob),
+        find_candidates(prob, 0.5),
+        lost or [],
+        {1: 50.0, 2: 70.0, 9: 5.0},
+    )
+
+
+def test_evaluate_case_hits_misses_and_false_positives() -> None:
+    reference = labels_with_clots(
+        (20, 20, 20),
+        (1, (slice(2, 6), slice(2, 6), slice(2, 6))),
+        (2, (slice(8, 12), slice(8, 12), slice(8, 12))),
+    )
+    prob = probability()
+    prob[3:6, 3:6, 3:6] = 0.8
+    prob[0:3, 17:20, 17:20] = 0.6
+    result = result_for(prob, reference)
+    assert result.clot_ids == [1, 2]
+    assert result.clot_scores == [pytest.approx(0.8), None]
+    assert result.fp_scores == [pytest.approx(0.6)]
+    assert result.clot_volumes_mm3 == [50.0, 70.0]
+    assert result.clot_central == [False, True]
+    assert 0.0 < result.dice[0] < 1.0
+    assert len(result.dice) == 1
+
+
+def test_two_candidates_on_one_clot_count_once() -> None:
+    reference = labels_with_clots((20, 20, 20), (1, (slice(2, 12), slice(2, 4), slice(2, 4))))
+    prob = probability()
+    prob[2:5, 2:4, 2:4] = 0.9
+    prob[9:12, 2:4, 2:4] = 0.7
+    result = result_for(prob, reference)
+    assert result.fp_scores == []
+    assert result.clot_scores == [pytest.approx(0.9)]
+
+
+def test_lost_clot_is_listed_and_missed() -> None:
+    reference = labels_with_clots((20, 20, 20), (1, (slice(2, 6), slice(2, 6), slice(2, 6))))
+    result = result_for(probability(), reference, lost=[9])
+    assert result.clot_ids == [1, 9]
+    assert result.clot_scores == [None, None]
+    assert result.clot_central[1] is False
+    assert result.dice == []
+
+
+def test_froc_and_summary() -> None:
+    results = [
+        CaseResult("a", [1, 2], [0.9, 0.4], [10.0, 20.0], [True, False], [0.7], [0.8]),
+        CaseResult("b", [], [], [], [], [0.8, 0.2], []),
+    ]
+    per_scan, sensitivity = froc_curve(results)
+    assert per_scan[0] == 0.0
+    assert sensitivity[-1] == 1.0
+    assert sensitivity_at(results, 0) == 0.5
+    assert sensitivity_at(results, 1) == 1.0
+    assert sensitivity_at(results, 0.5) == 0.5
+    summary = summarize(results)
+    assert summary["sensitivity_at_4_fp"] == 1.0
+    assert summary["mean_dice"] == pytest.approx(0.8)
+    assert (summary["clots"], summary["scans"]) == (2.0, 2.0)
+    assert threshold_at(results, 0.5) == pytest.approx(0.8)
+    assert threshold_at(results, 0) == pytest.approx(0.9)
+    assert threshold_at(results, 5) == pytest.approx(0.2)
+
+
+def test_summary_without_dice_and_empty_allowed_set() -> None:
+    results = [CaseResult("a", [1], [None], [1.0], [False], [0.9], [])]
+    assert summarize(results)["mean_dice"] == 0.0
+    assert sensitivity_at(results, 0) == 0.0
+    assert Candidates(np.zeros((1, 1, 1), dtype=np.int32), np.zeros(0)).scores.size == 0

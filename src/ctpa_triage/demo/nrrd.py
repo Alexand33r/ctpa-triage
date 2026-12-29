@@ -9,6 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 _VECTOR = re.compile(r"\(([^)]*)\)")
+_ENCODINGS = frozenset({"gzip", "raw"})
 _INT16_TYPES = frozenset({"short", "int16", "signed short", "int16_t"})
 _LABEL_TYPES = {
     "unsigned short": "<u2",
@@ -17,6 +18,10 @@ _LABEL_TYPES = {
     "unsigned int": "<u4",
     "uint32": "<u4",
     "uint": "<u4",
+    "short": "<i2",
+    "int16": "<i2",
+    "int": "<i4",
+    "int32": "<i4",
 }
 
 
@@ -67,8 +72,8 @@ def _parse(path: Path) -> _Parsed:
             fields[key.strip()] = value.strip()
     if fields.get("dimension") != "3":
         raise NrrdError("only 3D volumes are supported")
-    if fields.get("encoding") != "gzip":
-        raise NrrdError("only gzip encoding is supported")
+    if fields.get("encoding") not in _ENCODINGS:
+        raise NrrdError("only gzip and raw encodings are supported")
     if fields.get("endian", "little") != "little":
         raise NrrdError("only little-endian data is supported")
     sizes = [int(part) for part in fields.get("sizes", "").split()]
@@ -79,14 +84,15 @@ def _parse(path: Path) -> _Parsed:
 
 
 def _decode(parsed: _Parsed, dtype: str) -> NDArray[np.generic]:
-    data = np.frombuffer(gzip.decompress(parsed.payload), dtype=dtype)
+    raw = gzip.decompress(parsed.payload) if parsed.fields["encoding"] == "gzip" else parsed.payload
+    data = np.frombuffer(raw, dtype=dtype)
     if data.size != parsed.sizes[0] * parsed.sizes[1] * parsed.sizes[2]:
         raise NrrdError("the data does not match the sizes")
     return data.reshape(parsed.sizes[::-1])
 
 
 def read_nrrd(path: Path) -> NrrdVolume:
-    """Read a gzip int16 NRRD whose axes are x, y, z.
+    """Read a gzip or raw int16 NRRD whose axes are x, y, z.
 
     Raises:
         NrrdError: the file is not an NRRD, or its type, encoding or geometry is unsupported.
@@ -100,7 +106,7 @@ def read_nrrd(path: Path) -> NrrdVolume:
 
 
 def read_labels(path: Path) -> tuple[NDArray[np.uint32], tuple[float, float, float]]:
-    """Read an unsigned-integer label NRRD as ``(slices, rows, columns)`` and its z, y, x spacing.
+    """Read an integer label NRRD as ``(slices, rows, columns)`` and its z, y, x spacing.
 
     Raises:
         NrrdError: the file is not an NRRD, or its type, encoding or geometry is unsupported.
@@ -108,6 +114,9 @@ def read_labels(path: Path) -> tuple[NDArray[np.uint32], tuple[float, float, flo
     parsed = _parse(path)
     dtype = _LABEL_TYPES.get(parsed.fields.get("type", ""))
     if dtype is None:
-        raise NrrdError("only unsigned 16 or 32 bit labels are supported")
-    labels = _decode(parsed, dtype).astype(np.uint32)
+        raise NrrdError("only 16 or 32 bit integer labels are supported")
+    decoded = _decode(parsed, dtype)
+    if int(decoded.min()) < 0:
+        raise NrrdError("labels must not be negative")
+    labels = decoded.astype(np.uint32)
     return labels, parsed.spacings

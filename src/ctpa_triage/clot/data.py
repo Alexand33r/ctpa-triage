@@ -49,7 +49,7 @@ class PreparedCase:
     image: NDArray[np.int16]
     labels: NDArray[np.uint8]
     spacing_mm: float
-    clot_voxels_source: dict[int, int]
+    clot_volume_mm3: dict[int, float]
     lost_clots: list[int]
     status: str
 
@@ -166,11 +166,10 @@ def prepare_case(case: Case, spec: PreprocessSpec = DEFAULT_SPEC) -> PreparedCas
     grid = _resample(crop.voxels.astype(np.float32), factors, order=1)
     image = np.clip(np.rint(grid), spec.hu_min, spec.hu_max).astype(np.int16)
     clots, lost = _resample_labels(cropped, factors, image.shape)
-    counts = {
-        int(v): int(c)
-        for v, c in zip(*np.unique(labels[labels > 0], return_counts=True), strict=True)
-    }
-    return PreparedCase(case.case_id, image, clots, MODEL_MM, counts, lost, str(crop.status))
+    voxel_mm3 = math.prod(image_spacings)
+    values, counts = np.unique(labels[labels > 0], return_counts=True)
+    volumes = {int(v): float(c) * voxel_mm3 for v, c in zip(values, counts, strict=True)}
+    return PreparedCase(case.case_id, image, clots, MODEL_MM, volumes, lost, str(crop.status))
 
 
 def save_prepared(prepared: PreparedCase, directory: Path) -> None:
@@ -179,7 +178,7 @@ def save_prepared(prepared: PreparedCase, directory: Path) -> None:
     meta = {
         "case_id": prepared.case_id,
         "spacing_mm": prepared.spacing_mm,
-        "clot_voxels_source": {str(k): v for k, v in prepared.clot_voxels_source.items()},
+        "clot_volume_mm3": {str(k): v for k, v in prepared.clot_volume_mm3.items()},
         "lost_clots": prepared.lost_clots,
         "status": prepared.status,
     }
@@ -207,7 +206,7 @@ def load_prepared(directory: Path, case_id: str) -> PreparedCase:
             image=archive["image"],
             labels=archive["labels"],
             spacing_mm=float(meta["spacing_mm"]),
-            clot_voxels_source={int(k): int(v) for k, v in meta["clot_voxels_source"].items()},
+            clot_volume_mm3={int(k): float(v) for k, v in meta["clot_volume_mm3"].items()},
             lost_clots=[int(v) for v in meta["lost_clots"]],
             status=str(meta["status"]),
         )

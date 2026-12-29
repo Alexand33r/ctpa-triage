@@ -13,6 +13,16 @@ import typer
 from pydantic import ValidationError
 
 from ctpa_triage import __version__
+from ctpa_triage.clot.data import ClotDataError
+from ctpa_triage.clot.run import (
+    METHODS,
+    Derived,
+    build_report,
+    evaluate_fold,
+    prepare_all,
+    train_one,
+)
+from ctpa_triage.clot.train import TrainConfig
 from ctpa_triage.demo.nrrd import NrrdError, read_nrrd
 from ctpa_triage.demo.page import StudyEntry, build_page
 from ctpa_triage.demo.stages import render_stages, save_stages
@@ -105,6 +115,14 @@ demo_app = typer.Typer(
     pretty_exceptions_show_locals=False,
 )
 app.add_typer(demo_app, name="demo")
+
+clot_app = typer.Typer(
+    help="Clot localization on CAD-PE (ADR 0005).",
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_show_locals=False,
+)
+app.add_typer(clot_app, name="clot")
 
 
 @app.callback()
@@ -551,3 +569,70 @@ def demo_video_command(
     except VideoError as error:
         raise _fail(str(error)) from None
     typer.echo(f"wrote {target.name}: {seconds:.0f} s")
+
+
+def _echo_line(line: str) -> None:
+    typer.echo(line, err=True)
+
+
+@clot_app.command("prepare")
+def clot_prepare_command() -> None:
+    """Crop and resample every CAD-PE scan and write the five folds once."""
+    settings = _settings()
+    try:
+        summary = prepare_all(Derived(settings.data_dir), _echo_line)
+    except (ClotDataError, NrrdError) as error:
+        raise _fail(str(error)) from None
+    typer.echo(f"scans: {summary['scans']}, clots lost in resampling: {summary['lost_clots']}")
+
+
+@clot_app.command("train")
+def clot_train_command(
+    fold: Annotated[int, typer.Option(min=0, max=4, help="Test fold to train for.")],
+    epochs: Annotated[int, typer.Option(min=1, help="Epochs.")] = TrainConfig.epochs,
+    iterations: Annotated[
+        int, typer.Option(min=1, help="Iterations per epoch.")
+    ] = TrainConfig.iterations_per_epoch,
+) -> None:
+    """Train the U-Net of one fold; rerun the same command to resume."""
+    settings = _settings()
+    config = TrainConfig(epochs=epochs, iterations_per_epoch=iterations)
+    try:
+        best = train_one(Derived(settings.data_dir), fold, config, pick_device(), _echo_line)
+    except ClotDataError as error:
+        raise _fail(str(error)) from None
+    typer.echo(f"best checkpoint: {best.name}")
+
+
+@clot_app.command("evaluate")
+def clot_evaluate_command(
+    method: Annotated[str, typer.Option(help="model or rule.")],
+    fold: Annotated[list[int] | None, typer.Option(help="Fold to score. Repeatable.")] = None,
+) -> None:
+    """Score the test scans of the given folds (default all five) and store the results."""
+    if method not in METHODS:
+        raise _fail(f"--method must be one of {', '.join(METHODS)}.")
+    settings = _settings()
+    derived = Derived(settings.data_dir)
+    try:
+        for index in fold or list(range(5)):
+            payload = evaluate_fold(derived, index, method, TrainConfig(), pick_device())
+            summary = payload["summary"]
+            typer.echo(
+                f"fold {index}: sensitivity at 2 FP {summary['sensitivity_at_2_fp']:.2f}, "
+                f"Dice {summary['mean_dice']:.2f}"
+            )
+    except (ClotDataError, OSError) as error:
+        raise _fail(f"cannot evaluate ({type(error).__name__})") from None
+
+
+@clot_app.command("report")
+def clot_report_command(
+    out: Annotated[Path, typer.Option(help="Markdown file to write.")] = Path(
+        "docs/clot-results.md"
+    ),
+) -> None:
+    """Write the aggregate localization results of every method that has results."""
+    settings = _settings()
+    out.write_text(build_report(Derived(settings.data_dir)))
+    typer.echo(f"wrote {out}")
