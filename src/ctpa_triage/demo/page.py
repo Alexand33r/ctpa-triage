@@ -117,19 +117,23 @@ def _study(entry: StudyEntry) -> str:
     )
 
 
-def build_page(studies: list[StudyEntry]) -> str:
+def build_page(studies: list[StudyEntry], findings: list[dict[str, object]] | None = None) -> str:
     """Return the page: pipeline stages for each study, the diagram, aggregates and attribution."""
     body = "".join(_study(entry) for entry in studies)
+    viewer = viewer_section(findings) if findings else ""
+    extra = (
+        f'<script src="niivue.umd.js"></script><script>{VIEWER_SCRIPT}</script>' if findings else ""
+    )
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CTPA Triage: preprocessing pipeline demo</title><style>{STYLE}</style></head>
+<title>CTPA Triage: preprocessing pipeline demo</title><style>{STYLE}{VIEWER_STYLE}</style></head>
 <body>
 <h1>CTPA Triage pipeline demo</h1>
 <p class="lead">How a CT scan of the chest becomes a clean model input, step by step.</p>
 <p class="note">Research use only. Not a medical device. {escape(ORDER_NOTE)} No images or
 predictions from the RSPECT research data are shown, because its license forbids it.</p>
-<h2>Pipeline</h2>{_diagram()}
+{viewer}<h2>Pipeline</h2>{_diagram()}
 <h2>From scan to model input</h2>{body}
 <h2>Results on the RSPECT research data (aggregates only)</h2>
 <h3>Full ingestion run</h3>{_bars(RUN_OUTCOME, "Studies stored and quarantined")}
@@ -137,6 +141,65 @@ predictions from the RSPECT research data are shown, because its license forbids
 <h3>Baseline: any PE or not, {TEST_STUDIES:,} test studies</h3>{_intervals()}
 <p>The model is a modest first baseline, not a clinical tool. Details are in the
 <a href="https://github.com/Alexand33r/ctpa-triage/blob/main/docs/results.md">results</a>.</p>
-<footer>{escape(ATTRIBUTION)}</footer>
+<footer>{escape(ATTRIBUTION)} 3D viewer: niivue (BSD-2-Clause).</footer>{extra}
 </body></html>
 """
+
+
+VIEWER_STYLE = """
+.viewer canvas{width:100%;height:420px;background:#000;border-radius:4px}
+.viewer button{font:inherit;padding:.4rem .8rem;margin:.3rem .3rem .3rem 0}
+.viewer label{margin-right:1rem}
+.findings{background:#f6f8fa;padding:.6rem 1rem;border-radius:4px;font-size:.95rem}
+"""
+
+VIEWER_SCRIPT = """
+const loaded={};
+async function openViewer(id){
+  if(loaded[id])return;
+  const box=document.getElementById('v-'+id);
+  const nv=new niivue.Niivue({backColor:[0,0,0,1],show3Dcrosshair:true});
+  await nv.attachToCanvas(box.querySelector('canvas'));
+  await nv.loadVolumes([
+    {url:'3d/'+id+'/ct.nii.gz',colormap:'gray',opacity:1},
+    {url:'3d/'+id+'/truth.nii.gz',colormap:'green',opacity:0.8},
+    {url:'3d/'+id+'/model.nii.gz',colormap:'red',opacity:0.8}]);
+  nv.setSliceType(nv.sliceTypeMultiplanar);
+  nv.opts.multiplanarForceRender=true;
+  loaded[id]=nv;
+  box.querySelectorAll('input').forEach(function(input){
+    input.addEventListener('change',function(){
+      const index=Number(input.dataset.layer);
+      nv.setOpacity(index,input.checked?(index===0?1:0.8):0);
+    });
+  });
+  box.querySelector('button').style.display='none';
+}
+"""
+
+
+def viewer_section(findings: list[dict[str, object]]) -> str:
+    """Return the interactive 3D section: one lazily loaded niivue viewer per held-out scan."""
+    parts = [
+        "<h2>3D viewer: the model against the radiologist</h2>",
+        "<p>Each scan below was held out when its model was trained (5-fold cross-validation). "
+        "Green is where the radiologist marked clots, red is what the model found. Drag to rotate "
+        "and scroll to move through the slices. Localization on scans that all contain clots: "
+        "this is not a diagnosis tool.</p>",
+    ]
+    for item in findings:
+        case = escape(str(item["case_id"]))
+        parts.append(
+            f'<h3>CAD-PE case {case}</h3><div class="viewer" id="v-{case}">'
+            f"<button onclick=\"openViewer('{case}')\">Load 3D viewer</button>"
+            '<label><input type="checkbox" data-layer="0" checked> Scan</label>'
+            '<label><input type="checkbox" data-layer="1" checked> Radiologist clots</label>'
+            '<label><input type="checkbox" data-layer="2" checked> Model clots</label>'
+            "<canvas></canvas></div>"
+            f'<p class="findings"><b>Findings (research only, computed from the masks):</b> the '
+            f"radiologist marked {item['reference_clots']} clots, {item['reference_volume_ml']} ml "
+            f"in total. The model outlined {item['model_clots']} regions, "
+            f"{item['model_volume_ml']} ml, and overlapped {item['reference_found']} of the "
+            f"{item['reference_clots']} marked clots.</p>"
+        )
+    return "".join(parts)
