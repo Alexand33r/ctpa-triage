@@ -48,3 +48,4 @@ mlartifacts/
 *.csv
 *.html
 !docs/demo/index.html
+!docs/demo/3d/**/*.nii.gz
