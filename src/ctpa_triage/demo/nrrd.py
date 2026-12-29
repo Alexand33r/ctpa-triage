@@ -10,6 +10,14 @@ from numpy.typing import NDArray
 
 _VECTOR = re.compile(r"\(([^)]*)\)")
 _INT16_TYPES = frozenset({"short", "int16", "signed short", "int16_t"})
+_LABEL_TYPES = {
+    "unsigned short": "<u2",
+    "uint16": "<u2",
+    "ushort": "<u2",
+    "unsigned int": "<u4",
+    "uint32": "<u4",
+    "uint": "<u4",
+}
 
 
 class NrrdError(Exception):
@@ -39,12 +47,15 @@ def _spacings(value: str) -> tuple[float, float, float]:
     return lengths[0], lengths[1], lengths[2]
 
 
-def read_nrrd(path: Path) -> NrrdVolume:
-    """Read a gzip int16 NRRD whose axes are x, y, z.
+@dataclass(frozen=True)
+class _Parsed:
+    fields: dict[str, str]
+    payload: bytes
+    sizes: list[int]
+    spacings: tuple[float, float, float]
 
-    Raises:
-        NrrdError: the file is not an NRRD, or its type, encoding or geometry is unsupported.
-    """
+
+def _parse(path: Path) -> _Parsed:
     raw = path.read_bytes()
     split = raw.find(b"\n\n")
     if not raw.startswith(b"NRRD") or split < 0:
@@ -56,8 +67,6 @@ def read_nrrd(path: Path) -> NrrdVolume:
             fields[key.strip()] = value.strip()
     if fields.get("dimension") != "3":
         raise NrrdError("only 3D volumes are supported")
-    if fields.get("type") not in _INT16_TYPES:
-        raise NrrdError("only int16 data is supported")
     if fields.get("encoding") != "gzip":
         raise NrrdError("only gzip encoding is supported")
     if fields.get("endian", "little") != "little":
@@ -66,8 +75,39 @@ def read_nrrd(path: Path) -> NrrdVolume:
     if len(sizes) != 3 or min(sizes) < 1:
         raise NrrdError("sizes must hold three positive integers")
     spacing_x, spacing_y, spacing_z = _spacings(fields.get("space directions", ""))
-    data = np.frombuffer(gzip.decompress(raw[split + 2 :]), dtype="<i2")
-    if data.size != sizes[0] * sizes[1] * sizes[2]:
+    return _Parsed(fields, raw[split + 2 :], sizes, (spacing_z, spacing_y, spacing_x))
+
+
+def _decode(parsed: _Parsed, dtype: str) -> NDArray[np.generic]:
+    data = np.frombuffer(gzip.decompress(parsed.payload), dtype=dtype)
+    if data.size != parsed.sizes[0] * parsed.sizes[1] * parsed.sizes[2]:
         raise NrrdError("the data does not match the sizes")
-    voxels = data.reshape(sizes[::-1]).astype(np.int16, copy=False)
+    return data.reshape(parsed.sizes[::-1])
+
+
+def read_nrrd(path: Path) -> NrrdVolume:
+    """Read a gzip int16 NRRD whose axes are x, y, z.
+
+    Raises:
+        NrrdError: the file is not an NRRD, or its type, encoding or geometry is unsupported.
+    """
+    parsed = _parse(path)
+    if parsed.fields.get("type") not in _INT16_TYPES:
+        raise NrrdError("only int16 data is supported")
+    voxels = _decode(parsed, "<i2").astype(np.int16, copy=False)
+    spacing_z, spacing_y, spacing_x = parsed.spacings
     return NrrdVolume(voxels, spacing_z, spacing_y, spacing_x)
+
+
+def read_labels(path: Path) -> tuple[NDArray[np.uint32], tuple[float, float, float]]:
+    """Read an unsigned-integer label NRRD as ``(slices, rows, columns)`` and its z, y, x spacing.
+
+    Raises:
+        NrrdError: the file is not an NRRD, or its type, encoding or geometry is unsupported.
+    """
+    parsed = _parse(path)
+    dtype = _LABEL_TYPES.get(parsed.fields.get("type", ""))
+    if dtype is None:
+        raise NrrdError("only unsigned 16 or 32 bit labels are supported")
+    labels = _decode(parsed, dtype).astype(np.uint32)
+    return labels, parsed.spacings
