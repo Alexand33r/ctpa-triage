@@ -15,12 +15,13 @@ from pydantic import ValidationError
 
 from ctpa_triage import __version__
 from ctpa_triage.clot.data import ClotDataError, mask_filename
-from ctpa_triage.clot.export import export_cases
+from ctpa_triage.clot.export import OPERATING_FP_PER_SCAN, export_cases
 from ctpa_triage.clot.run import (
     METHODS,
     Derived,
     build_report,
     evaluate_fold,
+    operating_threshold,
     prepare_all,
     train_one,
 )
@@ -659,7 +660,13 @@ def clot_export_command(
     _check_cases(cases)
     derived = Derived(_settings().data_dir)
     try:
-        findings = export_cases(derived.prep, derived.pred, cases, out)
+        findings = export_cases(
+            derived.prep,
+            derived.pred,
+            cases,
+            out,
+            lambda case_id: operating_threshold(derived, case_id, OPERATING_FP_PER_SCAN),
+        )
     except (ClotDataError, OSError) as error:
         raise _fail(f"cannot export ({type(error).__name__})") from None
     typer.echo(f"exported {len(findings)} scans to {out}")

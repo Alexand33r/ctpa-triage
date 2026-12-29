@@ -250,3 +250,13 @@ def build_report(derived: Derived) -> str:
             if total
         ]
     return "\n".join(lines) + "\n"
+
+
+def operating_threshold(derived: Derived, case_id: str, fp_per_scan: float) -> float:
+    """Score threshold for ``fp_per_scan`` false positives per scan, set without the scan's fold.
+
+    It is read off the pooled model results of every fold except the one holding the scan.
+    """
+    own = read_folds(derived.folds)[case_id]
+    others = [fold for fold in _load_results(derived, "model") if fold["fold"] != own]
+    return threshold_at(_cases(others), fp_per_scan)

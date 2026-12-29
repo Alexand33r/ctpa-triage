@@ -3,24 +3,30 @@
   "case_id": "001",
   "reference_clots": 6,
   "reference_volume_ml": 72.8,
-  "model_clots": 17,
-  "model_volume_ml": 89.4,
-  "reference_found": 3
+  "model_clots": 1,
+  "model_volume_ml": 53.8,
+  "reference_found": 1,
+  "operating_fp_per_scan": 1,
+  "score_threshold": 0.514
  },
  {
   "case_id": "003",
   "reference_clots": 3,
   "reference_volume_ml": 2.6,
-  "model_clots": 18,
-  "model_volume_ml": 17.4,
-  "reference_found": 2
+  "model_clots": 0,
+  "model_volume_ml": 0.0,
+  "reference_found": 0,
+  "operating_fp_per_scan": 1,
+  "score_threshold": 0.514
  },
  {
   "case_id": "005",
   "reference_clots": 13,
   "reference_volume_ml": 20.7,
-  "model_clots": 13,
-  "model_volume_ml": 51.1,
-  "reference_found": 10
+  "model_clots": 2,
+  "model_volume_ml": 43.1,
+  "reference_found": 8,
+  "operating_fp_per_scan": 1,
+  "score_threshold": 0.507
  }
 ]
