@@ -713,12 +713,20 @@ def clot_train_command(
     iterations: Annotated[
         int, typer.Option(min=1, help="Iterations per epoch.")
     ] = TrainConfig.iterations_per_epoch,
+    sampling: Annotated[
+        str, typer.Option(help="Patch centre: voxel (random clot voxel) or clot (random clot).")
+    ] = TrainConfig.sampling,
+    version: Annotated[str, typer.Option(help="Output version, such as v2, v3a or v3b.")] = "v2",
 ) -> None:
     """Train the U-Net of one fold; rerun the same command to resume."""
+    if sampling not in ("voxel", "clot"):
+        raise _fail("--sampling must be voxel or clot.")
     settings = _settings()
-    config = TrainConfig(epochs=epochs, iterations_per_epoch=iterations)
+    config = TrainConfig(epochs=epochs, iterations_per_epoch=iterations, sampling=sampling)
     try:
-        best = train_one(Derived(settings.data_dir), fold, config, pick_device(), _echo_line)
+        best = train_one(
+            Derived(settings.data_dir, version), fold, config, pick_device(), _echo_line
+        )
     except ClotDataError as error:
         raise _fail(str(error)) from None
     typer.echo(f"best checkpoint: {best.name}")
@@ -731,6 +739,7 @@ def clot_evaluate_command(
     split: Annotated[
         str, typer.Option(help="test, or val for the model's own validation scans.")
     ] = "test",
+    version: Annotated[str, typer.Option(help="Model version to score: v2, v3a, v3b.")] = "v2",
 ) -> None:
     """Score the test (or validation) scans of the given folds (default all five)."""
     if split not in ("test", "val"):
@@ -738,7 +747,7 @@ def clot_evaluate_command(
     if method not in METHODS:
         raise _fail(f"--method must be one of {', '.join(METHODS)}.")
     settings = _settings()
-    derived = Derived(settings.data_dir)
+    derived = Derived(settings.data_dir, version)
     try:
         for index in fold or list(range(5)):
             payload = evaluate_fold(derived, index, method, TrainConfig(), pick_device(), split)

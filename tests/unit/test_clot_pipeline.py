@@ -326,6 +326,12 @@ def test_prepare_all_and_cli(
     )
     assert trained.exit_code == 0
     assert seen == [(2, 3, 4)]
+    assert runner.invoke(app, ["clot", "train", "--fold", "2", "--sampling", "bad"]).exit_code == 1
+    balanced = runner.invoke(
+        app,
+        ["clot", "train", "--fold", "1", "--sampling", "clot", "--version", "v3a", "--epochs", "2"],
+    )
+    assert balanced.exit_code == 0
     assert runner.invoke(app, ["clot", "evaluate", "--method", "bad"]).exit_code == 1
     assert (
         runner.invoke(app, ["clot", "evaluate", "--method", "rule", "--split", "bad"]).exit_code
@@ -553,3 +559,18 @@ def test_lung_outline_drops_a_loose_pocket_of_air() -> None:
     assert outline[10, 10, 20] == 1
     assert outline[23, 15, 15] == 0
     assert lung_outline(np.full((8, 8, 8), 40, dtype=np.int16)).max() == 0
+
+
+def test_clot_sampling_picks_small_clots_as_often_as_large_ones() -> None:
+    labels = np.zeros((40, 40, 40), dtype=np.uint8)
+    labels[2:30, 2:30, 2:30] = 1
+    labels[35:37, 35:37, 35:37] = 2
+    image = np.zeros(labels.shape, dtype=np.float32)
+    small = {"voxel": 0, "clot": 0}
+    for mode in small:
+        rng = np.random.default_rng(0)
+        for _ in range(200):
+            _patch, label = sample_patch(image, labels, 6, rng, 1.0, mode)
+            small[mode] += int(label.sum() > 0 and label.sum() <= 8)
+    assert small["voxel"] < 10
+    assert 60 < small["clot"] < 140

@@ -219,3 +219,36 @@ documents. See `docs/ai-review-2026-12-30.md`. Changes that touch evaluation:
   viewer's left/right and front/back labels were mirrored. Metrics are unaffected: no metric
   reads an affine. TotalSegmentator ran on the crop written with an identity affine (same array,
   same grid); artery masks are now checked to have the crop's shape and 1.5 mm voxels.
+
+## Addendum 2026-12-30 (fifth): v3 pilots, protocol
+
+Written before any v3 training. v1 and v2 test results have been seen, so v3 is development, not
+a blind test; every v3 number says so.
+
+**Causes found.** (1) `sample_patch` centres a foreground patch on a random clot voxel, so large
+clots dominate the patches (82% of foreground patches in fold 1's training scans land on large
+clots, 6% on small ones below 165 mm3); choosing a random clot first and then a voxel inside it
+gives 53% and 22%. This fits v1's sensitivity of 0.93 for large against 0.28 for small clots.
+(2) Training is short (3,500 steps of batch 2) and the cosine schedule takes the learning rate
+to zero at the end, so a flat curve does not show convergence. Already tried and not repeated:
+averaging predictions over flips gave no gain on fold 0's validation scans (25 of 44 either way).
+
+**Pilots**, folds 0 and 1 only, judged only on their own validation scans (folds 1 and 2), never
+on test folds. Everything else (architecture, patch, loss, optimiser, seed 42, folds, candidate
+rule, scoring) is unchanged from v2.
+- A: clot-balanced sampling (`sampling="clot"`: pick a marked clot uniformly, then a voxel of it),
+  35 epochs of 100 iterations, as v2.
+- B: A with four times the epochs (140).
+- v2 is the reference: its own validation results, `results-v2/model-val`.
+
+**Metric.** Sensitivity per marked clot at 1, 2 and 4 false positives per scan, read from the
+FROC curve of each fold's validation scans, averaged over the three false positive rates and the
+two folds. Take the best of v2, A and B. A pilot replaces v2 only if it wins by at least 0.03.
+If neither does, stop, write one paragraph and keep v2. Validation scans choose the epoch (Dice),
+so all three arms are equally flattered; the comparison is paired on the same scans. One seed per
+arm: the 0.03 margin is a rule, not a significance test, and the report says so.
+
+**If a pilot wins:** train all five folds, evaluate once on the test folds with the same
+protocol (thresholds from each model's own validation scans), publish next to v1 and v2
+whatever it shows, release `clot-weights-v3`. FUMPE (35 scans) is used only if its figshare item
+shows CC BY or CC0; otherwise it is skipped. No model work after v3.

@@ -111,7 +111,7 @@ def train_one(
         derived.model_dir(fold),
         device,
         log,
-        run_name=f"fold{fold}",
+        run_name=f"{derived.models.name}-fold{fold}",
     )
 
 

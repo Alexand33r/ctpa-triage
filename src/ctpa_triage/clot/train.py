@@ -34,6 +34,7 @@ class TrainConfig:
     epochs: int = 35
     learning_rate: float = 1e-3
     foreground_fraction: float = 0.5
+    sampling: str = "voxel"
     validate_every: int = 5
     seed: int = 42
     overlap: float = 0.5
@@ -90,15 +91,24 @@ def sample_patch(
     size: int,
     rng: np.random.Generator,
     foreground_fraction: float,
+    sampling: str = "voxel",
 ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
     """Cut a ``size`` cube, centred on a clot voxel with probability ``foreground_fraction``.
+
+    With ``sampling="voxel"`` the centre is a random clot voxel, so large clots dominate. With
+    ``sampling="clot"`` a marked clot is picked uniformly first and then a voxel inside it.
 
     Cubes reaching outside the volume are padded with 0 for the image and the label.
     """
     shape = np.array(image.shape)
     clot = np.argwhere(labels > 0)
     if len(clot) and rng.random() < foreground_fraction:
-        centre = clot[rng.integers(len(clot))]
+        if sampling == "clot":
+            ids = np.unique(labels[labels > 0])
+            chosen = np.argwhere(labels == ids[rng.integers(len(ids))])
+            centre = chosen[rng.integers(len(chosen))]
+        else:
+            centre = clot[rng.integers(len(clot))]
     else:
         centre = np.array([rng.integers(0, extent) for extent in shape])
     start = centre - size // 2
@@ -208,7 +218,12 @@ def train_fold(
                 picks = rng.integers(0, len(train), config.batch_size)
                 batch = [
                     sample_patch(
-                        images[i], train[i].labels, config.patch, rng, config.foreground_fraction
+                        images[i],
+                        train[i].labels,
+                        config.patch,
+                        rng,
+                        config.foreground_fraction,
+                        config.sampling,
                     )
                     for i in picks
                 ]
