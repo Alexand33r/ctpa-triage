@@ -168,3 +168,27 @@ Anatomy filter, amended before any result exists. It runs on v2 only, never on v
 fold k the setting (M, w) and the score threshold are chosen on model k's own validation scans
 (same 18 settings, same selection and tie rules), not on the other four folds. Everything else
 in the protocol above stands.
+
+## Addendum 2026-12-30 (third review): scores are logits, not probabilities
+
+Written before any v2 test result was produced or read.
+
+**Defect.** The v2 model is confident, so probabilities saturate. Measured on fold 0 with its 18
+validation scans (44 clots): in float32, 22 clots and 8 false alarms score exactly 1.0; saved as
+float16, 27 clots and 32 false alarms do. The threshold for 1 false positive per scan then sits
+above 1.0 in the saved files and finds 0 of 44, while float32 finds 25 of 44. The headline,
+the anatomy filter and the demo export would have disagreed.
+
+**Fix.** `predict` returns the raw logit. The saved volumes (`pred-v2/**.npz`, key `logit`, float16)
+hold logits. A candidate's score is its maximum logit. The candidate rule keeps probability 0.2,
+now written as logit -1.386, and the Dice rule keeps probability 0.5, which is logit 0. The
+sigmoid is monotonic, so ranking, FROC and every rule are the same except that ties are gone.
+No other score (mean, sum) is used: that would be tuning.
+
+**Anatomy filter.** Its weight multiplied a probability. On logits the equivalent is to multiply
+the odds, that is to add the log of the weight to the logit (weight 0 removes the candidate).
+The candidate set and the 18 settings are unchanged. This is recorded before the filter has been run.
+
+**Check.** A test keeps logits 12, 15 and 20 as three different scores after a float16 save and
+load, and another test asserts that found/missed in the exported findings equals the headline rule
+for the same scan and threshold. v1 files keep their probability volumes and are not re-read.

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 from clot_helpers import labels_with_clots
@@ -15,7 +17,7 @@ from ctpa_triage.clot.froc import (
 
 
 def probability(shape: tuple[int, int, int] = (20, 20, 20)) -> np.ndarray:
-    return np.zeros(shape, dtype=np.float32)
+    return np.full(shape, -10.0, dtype=np.float32)
 
 
 def test_find_candidates_scores_and_size_filter() -> None:
@@ -107,3 +109,16 @@ def test_summary_without_dice_and_empty_allowed_set() -> None:
     assert summarize(results)["mean_dice"] == 0.0
     assert sensitivity_at(results, 0) == 0.0
     assert Candidates(np.zeros((1, 1, 1), dtype=np.int32), np.zeros(0)).scores.size == 0
+
+
+def test_saturated_scores_stay_distinct_after_saving(tmp_path: Path) -> None:
+    """Logits 12, 15 and 20 are three different scores after a float16 save and load."""
+    volume = probability()
+    volume[2:5, 2:5, 2:5] = 12.0
+    volume[8:11, 8:11, 8:11] = 15.0
+    volume[14:17, 14:17, 14:17] = 20.0
+    path = tmp_path / "x.npz"
+    np.savez_compressed(path, logit=volume.astype(np.float16))
+    with np.load(path) as archive:
+        scores = find_candidates(archive["logit"].astype(np.float32)).scores
+    assert sorted(scores.tolist()) == [12.0, 15.0, 20.0]

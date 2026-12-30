@@ -24,12 +24,12 @@ def _save(array: NDArray[np.uint8], path: Path) -> None:
     nib.save(nib.Nifti1Image(np.transpose(array, (2, 1, 0)), affine), path)
 
 
-def predicted_mask(probability: NDArray[np.float32], score_threshold: float) -> NDArray[np.uint8]:
+def predicted_mask(logits: NDArray[np.float32], score_threshold: float) -> NDArray[np.uint8]:
     """Return the regions the model flags: candidates scoring at least ``score_threshold``.
 
     Regions are numbered 1..n. The threshold is the operating point, chosen on other folds.
     """
-    candidates = find_candidates(probability, CANDIDATE_THRESHOLD)
+    candidates = find_candidates(logits, CANDIDATE_THRESHOLD)
     keep = np.flatnonzero(candidates.scores >= score_threshold) + 1
     remap = np.zeros(len(candidates.scores) + 1, dtype=np.uint8)
     remap[keep] = np.arange(1, len(keep) + 1, dtype=np.uint8)
@@ -75,7 +75,7 @@ def _centre_xyz(mask: NDArray[np.bool_]) -> list[float]:
 
 def export_case(
     case: PreparedCase,
-    probability: NDArray[np.float32],
+    logits: NDArray[np.float32],
     directory: Path,
     score_threshold: float,
 ) -> dict[str, Any]:
@@ -87,7 +87,7 @@ def export_case(
     directory.mkdir(parents=True, exist_ok=True)
     low, high = WINDOW_HU
     scaled = (np.clip(case.image.astype(np.float32), low, high) - low) / (high - low) * 255.0
-    model = predicted_mask(probability, score_threshold)
+    model = predicted_mask(logits, score_threshold)
     _save(np.rint(scaled).astype(np.uint8), directory / "ct.nii.gz")
     _save((case.labels > 0).astype(np.uint8), directory / "truth.nii.gz")
     _save((model > 0).astype(np.uint8), directory / "model.nii.gz")
@@ -178,8 +178,8 @@ def export_cases(
     for case_id in case_ids:
         case = load_prepared(prepared_dir, case_id)
         with np.load(pred_dir / f"{case_id}.npz") as archive:
-            probability = archive["probability"].astype(np.float32)
-        finding = export_case(case, probability, out / case_id, threshold_for(case_id))
+            logits = archive["logit"].astype(np.float32)
+        finding = export_case(case, logits, out / case_id, threshold_for(case_id))
         finding["vessels"] = vessels_dir is not None and export_vessels(
             vessels_dir / f"seg_{case_id}", out / case_id
         )

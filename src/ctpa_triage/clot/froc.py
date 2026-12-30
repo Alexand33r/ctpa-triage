@@ -6,8 +6,9 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import ndimage
 
-CANDIDATE_THRESHOLD = 0.2
-OPERATING_THRESHOLD = 0.5
+# Scores are logits (ADR 0005, third addendum): probability 0.2 is logit -1.386, 0.5 is logit 0.
+CANDIDATE_THRESHOLD = float(np.log(0.2 / 0.8))
+OPERATING_THRESHOLD = 0.0
 MIN_VOXELS = 3
 CENTRAL_RADIUS = 0.5
 FP_LEVELS = (1, 2, 4)
@@ -16,7 +17,7 @@ _CONNECTIVITY = np.ones((3, 3, 3), dtype=bool)
 
 @dataclass(frozen=True)
 class Candidates:
-    """Connected components of a probability volume: label image and one score each."""
+    """Connected components of a logit volume: label image and one score each."""
 
     labels: NDArray[np.int32]
     scores: NDArray[np.float64]
@@ -40,15 +41,15 @@ class CaseResult:
 
 
 def find_candidates(
-    probability: NDArray[np.float32],
+    logits: NDArray[np.float32],
     threshold: float = CANDIDATE_THRESHOLD,
     min_voxels: int = MIN_VOXELS,
 ) -> Candidates:
     """Group voxels above ``threshold`` into 26-connected components of at least ``min_voxels``.
 
-    The score of a component is its maximum probability. Labels are consecutive from 1.
+    The score of a component is its maximum logit. Labels are consecutive from 1.
     """
-    labels, count = ndimage.label(probability > threshold, structure=_CONNECTIVITY)
+    labels, count = ndimage.label(logits > threshold, structure=_CONNECTIVITY)
     if count == 0:
         return Candidates(labels.astype(np.int32), np.zeros(0))
     sizes = np.bincount(labels.ravel(), minlength=count + 1)
@@ -56,7 +57,7 @@ def find_candidates(
     keep = keep[keep > 0]
     remap = np.zeros(count + 1, dtype=np.int32)
     remap[keep] = np.arange(1, len(keep) + 1, dtype=np.int32)
-    maxima = ndimage.maximum(probability, labels, index=keep)
+    maxima = ndimage.maximum(logits, labels, index=keep)
     return Candidates(remap[labels], np.atleast_1d(np.asarray(maxima, dtype=np.float64)))
 
 
@@ -72,7 +73,7 @@ def evaluate_case(
 
     Every reference clot, including ``lost`` ones, is listed. A clot is detected by the highest
     scoring candidate that overlaps it. A candidate overlapping no clot is a false positive. The
-    Dice of a clot uses the ``operating`` candidates (probability above ``OPERATING_THRESHOLD``).
+    Dice of a clot uses the ``operating`` candidates (logit above ``OPERATING_THRESHOLD``).
     """
     clot_ids = sorted({*(int(v) for v in np.unique(reference) if v), *lost})
     hit_scores: dict[int, float] = {}

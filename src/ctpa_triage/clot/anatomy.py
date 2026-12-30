@@ -68,9 +68,11 @@ def filter_candidates(
     candidates: Candidates,
     distance: NDArray[np.float32],
     setting: Setting,
-    floor: float = 0.0,
+    floor: float = -np.inf,
 ) -> Candidates:
-    """Multiply the score of candidates farther than the margin by the weight.
+    """Multiply the odds of candidates farther than the margin by the weight.
+
+    That adds the log of the weight to the logit, so a weight of 0 removes them.
 
     A candidate's distance is the smallest distance of any of its voxels to the arteries.
     Components whose weighted score is not above ``floor`` are removed and labels renumbered.
@@ -81,9 +83,8 @@ def filter_candidates(
     nearest = np.atleast_1d(
         ndimage.minimum(distance, candidates.labels, index=np.arange(1, count + 1))
     )
-    scores = np.where(
-        nearest <= setting.margin_mm, candidates.scores, candidates.scores * setting.weight
-    )
+    penalty = np.log(setting.weight) if setting.weight > 0 else -np.inf
+    scores = np.where(nearest <= setting.margin_mm, candidates.scores, candidates.scores + penalty)
     keep = np.flatnonzero(scores > floor) + 1
     remap = np.zeros(count + 1, dtype=np.int32)
     remap[keep] = np.arange(1, len(keep) + 1, dtype=np.int32)
@@ -96,10 +97,10 @@ def case_results(
     """Return the detection facts of one scan under the baseline and every setting."""
     case = load_prepared(prep_dir, case_id)
     with np.load(pred_dir / f"{case_id}.npz") as archive:
-        probability = archive["probability"].astype(np.float32)
+        logits = archive["logit"].astype(np.float32)
     distance = artery_distance(vessels_dir / f"seg_{case_id}" / "lung_arteries.nii.gz")
-    candidates = find_candidates(probability)
-    operating = find_candidates(probability, OPERATING_THRESHOLD)
+    candidates = find_candidates(logits)
+    operating = find_candidates(logits, OPERATING_THRESHOLD)
     results = {}
     for setting in (BASELINE, *SETTINGS):
         results[setting.name] = evaluate_case(

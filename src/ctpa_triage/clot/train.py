@@ -128,7 +128,7 @@ def predict(
     patch: int,
     overlap: float,
 ) -> NDArray[np.float32]:
-    """Return the clot probability of a whole volume by sliding-window inference."""
+    """Return the clot logit of a whole volume by sliding-window inference."""
     model.eval()
     tensor = torch.from_numpy(normalise(image))[None, None].to(device)
     with torch.inference_mode():
@@ -143,7 +143,7 @@ def predict(
                 mode="gaussian",
             ),
         )
-    return np.asarray(torch.sigmoid(logits)[0, 0].float().cpu().numpy(), dtype=np.float32)
+    return np.asarray(logits[0, 0].float().cpu().numpy(), dtype=np.float32)
 
 
 def validation_dice(
@@ -158,7 +158,7 @@ def validation_dice(
         truth = case.labels > 0
         if not truth.any():
             continue
-        found = predict(model, case.image, device, config.patch, config.overlap) > 0.5
+        found = predict(model, case.image, device, config.patch, config.overlap) > 0.0
         scores.append(2.0 * (found & truth).sum() / (found.sum() + truth.sum()))
     return float(np.mean(scores)) if scores else 0.0
 

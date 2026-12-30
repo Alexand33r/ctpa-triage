@@ -55,7 +55,7 @@ def test_filter_candidates_keeps_near_and_weights_far() -> None:
     candidates = Candidates(labels, np.array([0.9, 0.8]))
     distance = np.broadcast_to(np.arange(10, dtype=np.float32) * 1.5, (1, 1, 10)).copy()
     kept = filter_candidates(candidates, distance, Setting(3.0, 0.5))
-    assert list(kept.scores) == pytest.approx([0.9, 0.4])
+    assert list(kept.scores) == pytest.approx([0.9, 0.8 + np.log(0.5)])
     removed = filter_candidates(candidates, distance, Setting(3.0, 0.0))
     assert list(removed.scores) == [0.9]
     assert removed.labels.max() == 1
@@ -109,12 +109,12 @@ def test_case_results_run_comparison_and_cli(
     for fold in range(5):
         (derived.pred / "val" / f"fold{fold}").mkdir(parents=True)
     for case_id in ids:
-        probability = np.zeros((32, 32, 32), np.float16)
-        probability[14:18, 14:18, 14:18] = 0.9
-        np.savez_compressed(derived.pred / f"{case_id}.npz", probability=probability)
+        logits = np.full((32, 32, 32), -10.0, np.float16)
+        logits[14:18, 14:18, 14:18] = 4.0
+        np.savez_compressed(derived.pred / f"{case_id}.npz", logit=logits)
         np.savez_compressed(
             derived.pred / "val" / f"fold{read_folds(derived.folds)[case_id]}" / f"{case_id}.npz",
-            probability=probability,
+            logit=logits,
         )
         write_arteries(
             derived.root / "vessels" / f"seg_{case_id}" / "lung_arteries.nii.gz", (16, 16, 16)

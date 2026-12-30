@@ -197,9 +197,9 @@ def test_sampling_model_and_prediction() -> None:
     edge, _ = sample_patch(image, np.zeros_like(case.labels), 48, rng, 1.0)
     assert edge.shape == (48, 48, 48)
     model = build_model(TINY)
-    probability = predict(model, case.image, CPU, TINY.patch, TINY.overlap)
-    assert probability.shape == case.image.shape
-    assert 0.0 <= float(probability.min()) <= float(probability.max()) <= 1.0
+    logits = predict(model, case.image, CPU, TINY.patch, TINY.overlap)
+    assert logits.shape == case.image.shape
+    assert np.isfinite(logits).all()
     assert validation_dice(model, [case], CPU, TINY) >= 0.0
     assert validation_dice(model, [synthetic_case("e", clots=0)], CPU, TINY) == 0.0
 
@@ -345,9 +345,9 @@ def test_export_cases_and_viewer_page(tmp_path: Path, monkeypatch: pytest.Monkey
     write_prepared(derived.prep, ["001", "002"])
     derived.pred.mkdir(parents=True)
     case = synthetic_case("001", clots=2, seed=0)
-    probability = (case.labels > 0).astype(np.float32) * 0.9
-    np.savez_compressed(derived.pred / "001.npz", probability=probability.astype(np.float16))
-    np.savez_compressed(derived.pred / "002.npz", probability=np.zeros((32, 32, 32), np.float16))
+    logits = np.where(case.labels > 0, 4.0, -10.0).astype(np.float32)
+    np.savez_compressed(derived.pred / "001.npz", logit=logits.astype(np.float16))
+    np.savez_compressed(derived.pred / "002.npz", logit=np.full((32, 32, 32), -10.0, np.float16))
     out = tmp_path / "3d"
     findings = export_cases(derived.prep, derived.pred, ["001", "002"], out, lambda _c: 0.5)
     assert findings[0]["model_clots"] == 2
@@ -355,14 +355,14 @@ def test_export_cases_and_viewer_page(tmp_path: Path, monkeypatch: pytest.Monkey
     assert findings[1]["reference_clots"] == 1
     assert (out / "001" / "truth.nii.gz").stat().st_size > 0
     assert (out / "findings.json").is_file()
-    assert predicted_mask(probability, 0.5).max() == 2
-    assert predicted_mask(probability, 0.95).max() == 0
-    assert export_case(case, probability, tmp_path / "x", 0.5)["case_id"] == "001"
+    assert predicted_mask(logits, 2.0).max() == 2
+    assert predicted_mask(logits, 6.0).max() == 0
+    assert export_case(case, logits, tmp_path / "x", 2.0)["case_id"] == "001"
     page = build_page([StudyEntry("001", "ok", 1, 2, 2)], findings)
     assert "niivue.umd.js" in page
-    assert "Radiologist clots" in page
-    assert "false positive per scan" in page
-    assert "<script" not in build_page([StudyEntry("001", "ok", 1, 2, 2)])
+    assert "radiologist" in page
+    assert "false alarms per scan" in page
+    assert "niivue.umd.js" not in build_page([StudyEntry("001", "ok", 1, 2, 2)])
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CTPA_ARCHIVE_URL", "https://archive.invalid/x.zip")
@@ -447,7 +447,7 @@ def test_export_vessels_copies_masks_and_flags_missing(tmp_path: Path) -> None:
     derived = Derived(tmp_path / "data")
     write_prepared(derived.prep, ["001"])
     derived.pred.mkdir(parents=True)
-    np.savez_compressed(derived.pred / "001.npz", probability=np.zeros((32, 32, 32), np.float16))
+    np.savez_compressed(derived.pred / "001.npz", logit=np.full((32, 32, 32), -10.0, np.float16))
     vessels = tmp_path / "vessels"
     (vessels / "seg_001").mkdir(parents=True)
     for name in VESSEL_FILES:
@@ -458,3 +458,32 @@ def test_export_vessels_copies_masks_and_flags_missing(tmp_path: Path) -> None:
     )
     assert findings[0]["vessels"] is True
     assert (tmp_path / "e" / "001" / "lung_arteries.nii.gz").is_file()
+
+
+def test_exported_outcomes_equal_the_headline_rule(tmp_path: Path) -> None:
+    """Found or missed in findings.json is the same call the headline makes at that threshold."""
+    from ctpa_triage.clot.export import export_case
+    from ctpa_triage.clot.froc import (
+        CANDIDATE_THRESHOLD,
+        OPERATING_THRESHOLD,
+        evaluate_case,
+        find_candidates,
+    )
+
+    case = synthetic_case("001", clots=2, seed=0)
+    logits = np.full(case.labels.shape, -10.0, dtype=np.float32)
+    logits[case.labels == 1] = 12.0
+    logits[case.labels == 2] = 3.0
+    saved = logits.astype(np.float16).astype(np.float32)
+    result = evaluate_case(
+        "001",
+        case.labels,
+        find_candidates(saved, CANDIDATE_THRESHOLD),
+        find_candidates(saved, OPERATING_THRESHOLD),
+        [],
+        case.clot_volume_mm3,
+    )
+    for threshold in (2.0, 5.0, 13.0):
+        finding = export_case(case, saved, tmp_path / str(threshold), threshold)
+        headline_found = sum(s is not None and s >= threshold for s in result.clot_scores)
+        assert finding["reference_found"] == headline_found

@@ -128,7 +128,7 @@ def evaluate_fold(
 ) -> dict[str, Any]:
     """Score one fold's ``test`` or ``val`` scans with ``model`` or ``rule``; write the results.
 
-    The model's probability volumes are saved as float16 under ``pred/`` (validation scans
+    The model's logit volumes are saved as float16 under ``pred/`` (validation scans
     under ``pred/val/fold<k>/``, because every scan is a test scan of another fold's model).
     """
     _, val, test = _split(derived, fold)
@@ -143,13 +143,11 @@ def evaluate_fold(
     for case_id in scans:
         prepared = load_prepared(derived.prep, case_id)
         if model is not None:
-            probability = predict(model, prepared.image, device, config.patch, config.overlap)
+            logits = predict(model, prepared.image, device, config.patch, config.overlap)
             pred_dir.mkdir(parents=True, exist_ok=True)
-            np.savez_compressed(
-                pred_dir / f"{case_id}.npz", probability=probability.astype(np.float16)
-            )
-            candidates = find_candidates(probability)
-            operating = find_candidates(probability, OPERATING_THRESHOLD)
+            np.savez_compressed(pred_dir / f"{case_id}.npz", logit=logits.astype(np.float16))
+            candidates = find_candidates(logits)
+            operating = find_candidates(logits, OPERATING_THRESHOLD)
         else:
             candidates = operating = rule_candidates(prepared.image)
         results.append(
