@@ -33,3 +33,10 @@ Published on the GitHub Release `clot-weights-v1` with CAD-PE attribution. Load 
 ## Licenses
 Code Apache-2.0. CAD-PE data CC BY. MONAI, MLflow, PyTorch, nibabel and the niivue viewer
 (BSD-2-Clause) are open source; see ADR 0005.
+
+## Demo vessel tree
+The demo shows the pulmonary arteries and veins of three scans, computed with TotalSegmentator's
+`lung_vessels` task (an openly available task: code Apache-2.0, weights CC BY 4.0, Zenodo record
+7064718; Wasserthal et al.). It runs from a separate environment on the 1.5 mm crops and is not
+part of the clot model. The demo findings count central and peripheral clots from the masks
+(centroid within half of the lung crop's half-extent of its centre) and are labelled research only.

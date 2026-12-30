@@ -6,8 +6,11 @@
   "model_clots": 1,
   "model_volume_ml": 53.8,
   "reference_found": 1,
+  "reference_central": 3,
+  "model_central": 1,
   "operating_fp_per_scan": 1,
-  "score_threshold": 0.514
+  "score_threshold": 0.514,
+  "vessels": true
  },
  {
   "case_id": "003",
@@ -16,8 +19,11 @@
   "model_clots": 0,
   "model_volume_ml": 0.0,
   "reference_found": 0,
+  "reference_central": 0,
+  "model_central": 0,
   "operating_fp_per_scan": 1,
-  "score_threshold": 0.514
+  "score_threshold": 0.514,
+  "vessels": true
  },
  {
   "case_id": "005",
@@ -26,7 +32,10 @@
   "model_clots": 2,
   "model_volume_ml": 43.1,
   "reference_found": 8,
+  "reference_central": 5,
+  "model_central": 1,
   "operating_fp_per_scan": 1,
-  "score_threshold": 0.507
+  "score_threshold": 0.507,
+  "vessels": true
  }
 ]

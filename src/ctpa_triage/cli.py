@@ -30,6 +30,7 @@ from ctpa_triage.demo.nrrd import NrrdError, read_labels, read_nrrd
 from ctpa_triage.demo.page import StudyEntry, build_page
 from ctpa_triage.demo.stages import render_stages, save_stages
 from ctpa_triage.demo.video import VideoError, render_video
+from ctpa_triage.demo.video3d import render_clot_video
 from ctpa_triage.eval.features import load_encoder, pick_device
 from ctpa_triage.eval.report import render_results
 from ctpa_triage.eval.run import EvalError, create_split, embed_all, run_test
@@ -580,6 +581,30 @@ def demo_video_command(
     typer.echo(f"wrote {target.name}: {seconds:.0f} s")
 
 
+@demo_app.command("video3d")
+def demo_video3d_command(
+    case: Annotated[
+        list[str] | None,
+        typer.Option(help="Exported scan to include. Repeatable. Default: 001 005."),
+    ] = None,
+    source: Annotated[Path, typer.Option(help="Directory written by `clot export`.")] = DEMO_DIR
+    / "3d",
+    out: Annotated[
+        Path | None,
+        typer.Option(help="Output mp4. Default: <data_dir>/cadpe/demo/clot-localization.mp4."),
+    ] = None,
+) -> None:
+    """Render the rotating 3D video of vessels, radiologist clots and model clots."""
+    cases = case or ["001", "005"]
+    _check_cases(cases)
+    target = out or _settings().data_dir / "cadpe" / "demo" / "clot-localization.mp4"
+    try:
+        seconds = render_clot_video(source, cases, target)
+    except (VideoError, OSError) as error:
+        raise _fail(str(error)) from None
+    typer.echo(f"wrote {target.name}: {seconds:.0f} s")
+
+
 def _echo_line(line: str) -> None:
     typer.echo(line, err=True)
 
@@ -654,8 +679,15 @@ def clot_export_command(
         typer.Option(help="Held-out scan to export. Repeatable. Default: 001 003 005."),
     ] = None,
     out: Annotated[Path, typer.Option(help="Output directory.")] = DEMO_DIR / "3d",
+    vessels: Annotated[
+        bool, typer.Option(help="Add the TotalSegmentator lung_vessels masks, if computed.")
+    ] = True,
 ) -> None:
-    """Write NIfTI volumes and findings of scans scored by `clot evaluate --method model`."""
+    """Write NIfTI volumes and findings of scans scored by `clot evaluate --method model`.
+
+    Vessel masks are read from ``<data_dir>/cadpe/derived/vessels/seg_<case>/``, written by
+    TotalSegmentator's ``lung_vessels`` task (Apache-2.0) run on the ``<case>_hu.nii.gz`` crops.
+    """
     cases = case or DEFAULT_CASES
     _check_cases(cases)
     derived = Derived(_settings().data_dir)
@@ -666,6 +698,7 @@ def clot_export_command(
             cases,
             out,
             lambda case_id: operating_threshold(derived, case_id, OPERATING_FP_PER_SCAN),
+            derived.root / "vessels" if vessels else None,
         )
     except (ClotDataError, OSError) as error:
         raise _fail(f"cannot export ({type(error).__name__})") from None
