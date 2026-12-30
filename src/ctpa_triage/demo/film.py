@@ -892,13 +892,17 @@ def storyboard(
     shot_list: list[Shot],
     scale: float = 1.0,
     captions: list[tuple[float, float, str]] | None = None,
+    starts: dict[str, tuple[float, float]] | None = None,
 ) -> Iterator[Frame]:
     """Render every shot in order. ``scale`` shortens each (tests); ``captions`` collects
-    ``(start second, end second, text)`` for the subtitle file."""
+    ``(start second, end second, text)`` for the subtitle file; ``starts`` records each shot's
+    start and length in seconds."""
     clock = 0.0
     for shot in shot_list:
         count = max(1, round(shot.seconds * scale * FPS))
         length = count / FPS
+        if starts is not None:
+            starts[shot.name] = (clock, length)
         if captions is not None:
             captions.extend(
                 (clock + a * length, clock + b * length, text) for a, b, text in shot.captions

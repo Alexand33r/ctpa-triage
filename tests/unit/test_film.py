@@ -309,8 +309,61 @@ def test_cli_film(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli_module, "shots", lambda *_a: [])
     monkeypatch.setattr(cli_module, "storyboard", lambda *_a, **_k: iter(()))
     monkeypatch.setattr(cli_module, "encode", lambda *_a: 90)
+    made: list[str] = []
+    monkeypatch.setattr(cli_module, "cut_loop", lambda *_a: made.append("loop"))
+    monkeypatch.setattr(cli_module, "poster", lambda *_a: made.append("poster"))
+    monkeypatch.setattr(cli_module, "add_music", lambda *_a: made.append("music"))
+    monkeypatch.setattr(cli_module, "probe_seconds", lambda *_a: 98.0)
+    monkeypatch.setattr(
+        cli_module,
+        "storyboard",
+        lambda *_a, starts, **_k: starts.update(answer=(1.0, 15.0)) or iter(()),
+    )
     done = runner.invoke(app, ["demo", "film", "--case", "c01", "--source", str(source)])
-    assert "wrote clot-film.mp4: 3 s" in done.output
+    assert "wrote clot-film.mp4: 3 s" in done.output and made == ["loop", "poster"]
+    with_music = runner.invoke(
+        app, ["demo", "film", "--case", "c01", "--source", str(source), "--music", "m.ogg"]
+    )
+    assert with_music.exit_code == 0 and made[-1] == "music"
     picked = runner.invoke(app, ["demo", "film", "--source", str(source)])
     assert picked.exit_code == 1
     assert runner.invoke(app, ["demo", "film", "--case", "BAD!"]).exit_code == 1
+
+
+def test_release_steps_call_ffmpeg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ctpa_triage.demo import release
+
+    calls: list[list[str]] = []
+
+    class Done:
+        returncode = 0
+        stdout = "98.4\n"
+
+    def fake_run(command: list[str], **_: object) -> Done:
+        calls.append(command)
+        return Done()
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    silent, music = tmp_path / "s.mp4", tmp_path / "m.ogg"
+    release.add_music(silent, music, tmp_path / "o.mp4", 98.4)
+    release.cut_loop(silent, tmp_path / "l.mp4", 30.0, 14.0)
+    release.poster(silent, tmp_path / "p.png", 40.0)
+    assert release.probe_seconds(music) == pytest.approx(98.4)
+    assert "loudnorm=I=-20" in " ".join(calls[0]) and "-shortest" in calls[0]
+    assert "scale=960:-2" in " ".join(calls[1]) and "-frames:v" in calls[2]
+
+    class Failed:
+        returncode = 3
+
+    monkeypatch.setattr("subprocess.run", lambda *_a, **_k: Failed())
+    with pytest.raises(FilmError, match="code 3"):
+        release.poster(silent, tmp_path / "p.png", 1.0)
+
+    def refuse(*_a: object, **_k: object) -> None:
+        raise FileNotFoundError
+
+    monkeypatch.setattr("subprocess.run", refuse)
+    with pytest.raises(FilmError, match="cannot start ffmpeg"):
+        release.poster(silent, tmp_path / "p.png", 1.0)
+    with pytest.raises(FilmError, match="cannot read the length"):
+        release.probe_seconds(music)

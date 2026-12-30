@@ -34,6 +34,7 @@ from ctpa_triage.clot.vessels import VesselError, segment_all
 from ctpa_triage.demo.film import FilmError, encode, shots, srt, storyboard
 from ctpa_triage.demo.nrrd import NrrdError, read_labels, read_nrrd
 from ctpa_triage.demo.page import StudyEntry, build_page
+from ctpa_triage.demo.release import add_music, cut_loop, poster, probe_seconds
 from ctpa_triage.demo.scene3d import Stage, load_scene
 from ctpa_triage.demo.stages import render_stages, save_stages
 from ctpa_triage.demo.video import VideoError, render_video
@@ -598,8 +599,14 @@ def demo_film_command(
         Path | None,
         typer.Option(help="Output mp4. Default: <data_dir>/cadpe/demo/clot-film.mp4."),
     ] = None,
+    music: Annotated[Path | None, typer.Option(help="Music file to mix in (CC0 or CC BY).")] = None,
+    music_credit: Annotated[str, typer.Option(help="Credit line for the music (end card).")] = "",
 ) -> None:
-    """Render the 1080p explainer film of one exported scan (kept under the data directory)."""
+    """Render the 1080p explainer film of one exported scan (kept under the data directory).
+
+    Writes the silent film, the film with music (when given), a short loop, a poster and the
+    subtitle file next to ``--out``.
+    """
     derived = Derived(_settings().data_dir)
     results = load_results(derived.results)
     head = compute(results, read_folds(derived.folds), validation_thresholds(derived, OPERATING_FP))
@@ -611,9 +618,17 @@ def demo_film_command(
         stage = Stage(load_scene(source / case_id, findings[case_id]), (1920, 1080))
         target.parent.mkdir(parents=True, exist_ok=True)
         captions: list[tuple[float, float, str]] = []
-        shot_list = shots(stage, head, FILM_CREDIT)
-        frames = encode(storyboard(shot_list, captions=captions), target)
+        starts: dict[str, tuple[float, float]] = {}
+        shot_list = shots(stage, head, f"{FILM_CREDIT} {music_credit}".strip())
+        silent = target.with_name(f"{target.stem}-silent.mp4")
+        frames = encode(storyboard(shot_list, captions=captions, starts=starts), silent)
         target.with_suffix(".srt").write_text(srt(captions))
+        begin, length = starts["answer"]
+        cut_loop(silent, target.with_name(f"{target.stem}-loop.mp4"), begin, min(14.0, length))
+        poster(silent, target.with_name(f"{target.stem}-poster.png"), begin + 0.6 * length)
+        if music is not None:
+            long = min(frames / 30, probe_seconds(music))
+            add_music(silent, music, target, long)
     except (FilmError, KeyError, OSError) as error:
         raise _fail(f"cannot render the film ({type(error).__name__}: {error})") from None
     typer.echo(f"wrote {target.name}: {frames / 30:.0f} s")
