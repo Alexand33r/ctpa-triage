@@ -166,12 +166,15 @@ scans the model never saw in training: the radiologist's markings next to the mo
 RSPECT research data are shown, because its license forbids it.</p>
 {viewer}
 <h2>How well does it find clots?</h2>
-<p>Share of marked clots the model finds, mean over 5 cross-validation folds. 89 of the 91
-scans contain clots (two have empty masks), so this measures localization, not triage. A simple
-intensity rule finds {LOCALIZATION_RULE:.2f} at these false alarm rates.</p>
+<p>Number of marked clots the model finds, with the false alarms it raised, pooled over the
+5 cross-validation folds. Each model's score threshold was set on the other four folds. An
+earlier version of this page quoted 0.52 at 1 false alarm per scan; that threshold was set on
+the same scans it was scored on and is not honest. A corrected model is being trained. 89 of
+the 91 scans contain clots (two have empty masks), so this measures localization, not triage.
+A simple intensity rule finds {LOCALIZATION_RULE:.2f}.</p>
 {localization}
-<h3>Which clots are found (at 2 false positives per scan)</h3>{groups}
-<p>Large and central clots are found reliably. Small and peripheral ones are the weak spot.
+<h3>Which clots are found (same threshold)</h3>{groups}
+<p>Large and central clots are found most often. Small and peripheral ones are the weak spot.
 Details are in the
 <a href="https://github.com/Alexand33r/ctpa-triage/blob/main/docs/clot-results.md">results</a>
 and the <a href="https://github.com/Alexand33r/ctpa-triage/blob/main/docs/model-card.md">model

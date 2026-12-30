@@ -2,28 +2,39 @@
 
 Design: `docs/decisions/0005-clot-localization.md`. This is localization on scans that
 almost all contain emboli (89 of 91; two have empty reference masks), not triage.
-Values are the mean and standard deviation over the 5 test folds. No scan is shown here.
+No scan is shown here. These are the results of model version 1.
 
-| Method | Sensitivity at 1 FP/scan | Sensitivity at 2 FP/scan | Sensitivity at 4 FP/scan | Dice of detected clots |
-|---|---|---|---|---|
-| 3D U-Net (5 folds) | 0.52 ± 0.11 | 0.56 ± 0.11 | 0.62 ± 0.08 | 0.14 ± 0.07 |
-| Intensity rule (5 folds) | 0.00 ± 0.00 | 0.00 ± 0.00 | 0.00 ± 0.00 | 0.03 ± 0.01 |
+## Correction (2026-12-30)
+This page first reported sensitivity 0.52 at 1 false positive per scan. In that number each
+fold's score threshold was chosen on the same test fold it was scored on, which flatters the
+result. The honest version sets each fold's threshold on the other four folds and counts what
+is actually observed:
+
+| Method | Clots found | Sensitivity | False alarms per scan observed |
+|---|---|---|---|
+| 3D U-Net v1 (5 folds pooled) | 95 of 317 | 0.30 | 1.08 (98 alarms on 91 scans) |
+
+Across folds the false alarms ranged from 0.00 to 2.61 per scan, because the five models have
+different score scales. The intensity rule finds 0 clots. Command: the saved results in
+`results/model/fold*.json` re-scored with thresholds from the other folds
+(`ctpa_triage.clot.froc.threshold_at`). A corrected model (version 2, new output layer) is in
+training; its numbers will replace these once its test folds are scored.
 
 ## Failure analysis: 3D U-Net
 
-Clots found at the score threshold that allows 2 false positives per scan (pooled over all folds, 317 clots).
+Clots found at the operating point above (thresholds from the other folds, pooled over all folds, 317 clots).
 
 | Group | Found | Clots | Sensitivity |
 |---|---|---|---|
-| small (below 165 mm3) | 30 | 106 | 0.28 |
-| medium (165 to 1,003 mm3) | 40 | 105 | 0.38 |
-| large (above 1,003 mm3) | 99 | 106 | 0.93 |
-| central | 115 | 160 | 0.72 |
-| peripheral | 54 | 157 | 0.34 |
+| small (below 165 mm3) | 15 | 106 | 0.14 |
+| medium (165 to 1,003 mm3) | 19 | 105 | 0.18 |
+| large (above 1,003 mm3) | 61 | 106 | 0.58 |
+| central | 70 | 160 | 0.44 |
+| peripheral | 25 | 157 | 0.16 |
 
 ## Failure analysis: Intensity rule
 
-Clots found at the score threshold that allows 2 false positives per scan (pooled over all folds, 317 clots).
+Clots found at the operating point above (thresholds from the other folds, pooled over all folds, 317 clots).
 
 | Group | Found | Clots | Sensitivity |
 |---|---|---|---|

@@ -5,9 +5,13 @@ data pipeline for 7,161 CT studies and an honest first model result.
 
 Research use only. Not a medical device and not for diagnosis or patient care.
 
-**New: clot localization.** A 3D U-Net trained on CAD-PE finds about half of radiologist-marked
-clots at one false alarm per scan (5-fold cross-validation, sensitivity 0.52 ± 0.11; 0.93 for
-large clots, 0.28 for small). This is localization on scans that almost all contain clots (89 of 91), not triage.
+**Clot localization (version 1, corrected).** A 3D U-Net trained on CAD-PE found 95 of 317
+radiologist-marked clots (0.30) while raising 1.08 false alarms per scan (5-fold cross-validation,
+each model's score threshold set on the other four folds; large clots 61 of 106, small 15 of 106).
+An earlier version of this page said 0.52 at 1 false alarm per scan: that threshold was set on the
+same scans it was scored on, so the number was too good. The model also had a defective output
+layer; a corrected model (version 2) is in training and will replace these numbers. This is
+localization on scans that almost all contain clots (89 of 91), not triage.
 [Live 3D demo](https://alexand33r.github.io/ctpa-triage/demo/) ·
 [results](docs/clot-results.md) · [model card](docs/model-card.md) ·
 [ADR 0005](docs/decisions/0005-clot-localization.md)

@@ -59,17 +59,14 @@ ATTRIBUTION = (
     "The images were resampled and cropped by this project's preprocessing."
 )
 
-# Localization results on CAD-PE (docs/clot-results.md): mean over the 5 test folds.
-LOCALIZATION = (
-    ("1 false positive per scan", 0.52),
-    ("2 false positives per scan", 0.56),
-    ("4 false positives per scan", 0.62),
-)
+# Localization results on CAD-PE (docs/clot-results.md), version 1 of the model. Each fold is
+# scored at a threshold set on the other four folds, so the false alarm rate is observed, not set.
+LOCALIZATION = (("Found 95 of 317 marked clots, with 1.08 false alarms per scan", 95 / 317),)
 LOCALIZATION_RULE = 0.00
 CLOT_GROUPS = (
-    ("Large clots", 0.93),
-    ("Central clots", 0.72),
-    ("Medium clots", 0.38),
-    ("Peripheral clots", 0.34),
-    ("Small clots", 0.28),
+    ("Large clots (61 of 106)", 61 / 106),
+    ("Central clots (70 of 160)", 70 / 160),
+    ("Medium clots (19 of 105)", 19 / 105),
+    ("Peripheral clots (25 of 157)", 25 / 157),
+    ("Small clots (15 of 106)", 15 / 106),
 )
