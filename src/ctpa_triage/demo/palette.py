@@ -25,9 +25,7 @@ class Layer:
 
 
 LUNGS = Layer("lungs", (110, 118, 132), "Lungs", "the two lungs, drawn as a faint outline", "shell")
-AIRWAYS = Layer(
-    "airways", (90, 100, 116), "Airways", "the windpipe and its branches carry air", "shell"
-)
+AIRWAYS = Layer("airways", (90, 100, 116), "Airways", "the windpipe and its branches", "shell")
 ARTERIES = Layer(
     "arteries",
     (70, 116, 190),

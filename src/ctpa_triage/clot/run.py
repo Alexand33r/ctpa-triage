@@ -4,7 +4,7 @@ import json
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
-from statistics import mean, pstdev
+from statistics import mean, stdev
 from typing import Any
 
 import numpy as np
@@ -20,17 +20,18 @@ from ctpa_triage.clot.data import (
     write_folds,
 )
 from ctpa_triage.clot.froc import (
-    FP_LEVELS,
     OPERATING_THRESHOLD,
     CaseResult,
     evaluate_case,
     find_candidates,
+    strict_hits,
     summarize,
     threshold_at,
 )
 from ctpa_triage.clot.rule import rule_candidates
 from ctpa_triage.clot.train import TrainConfig, load_model, predict, train_fold
 
+OPERATING_FP = 1
 METHODS = ("model", "rule")
 METRICS = (
     ("sensitivity_at_1_fp", "Sensitivity at 1 FP/scan"),
@@ -195,17 +196,18 @@ def _tertile_edges(results: list[CaseResult]) -> tuple[float, float]:
     return float(low), float(high)
 
 
-def _subgroups(results: list[CaseResult], threshold: float) -> list[tuple[str, int, int]]:
+def _subgroups(results: list[CaseResult], thresholds: list[float]) -> list[tuple[str, int, int]]:
+    """Found and total clots per group; ``thresholds[i]`` is the threshold for ``results[i]``."""
     low, high = _tertile_edges(results)
     groups: dict[str, list[bool]] = {
         f"small (below {low:,.0f} mm3)": [],
         f"medium ({low:,.0f} to {high:,.0f} mm3)": [],
         f"large (above {high:,.0f} mm3)": [],
-        "central": [],
-        "peripheral": [],
+        "near the chest centre": [],
+        "far from the chest centre": [],
     }
     names = list(groups)
-    for result in results:
+    for result, threshold in zip(results, thresholds, strict=True):
         for score, volume, central in zip(
             result.clot_scores, result.clot_volumes_mm3, result.clot_central, strict=True
         ):
@@ -217,6 +219,38 @@ def _subgroups(results: list[CaseResult], threshold: float) -> list[tuple[str, i
     return [(name, sum(hits), len(hits)) for name, hits in groups.items()]
 
 
+def _spread(values: list[float]) -> float:
+    """Sample standard deviation (n - 1) over folds."""
+    return stdev(values) if len(values) > 1 else 0.0
+
+
+STRICT_COVERAGE = 0.1
+
+
+def strict_found(
+    derived: Derived, fold_payloads: list[dict[str, Any]], thresholds: dict[int, float]
+) -> int | None:
+    """Clots covered by one candidate for at least 10% of their voxels, at the fold's threshold.
+
+    It re-reads the saved logits and the prepared clot masks, so no model is run. Returns None
+    when a test scan has no saved logits.
+    """
+    found = 0
+    for payload in fold_payloads:
+        for case in payload["cases"]:
+            path = derived.pred / f"{case['case_id']}.npz"
+            if not path.is_file():
+                return None
+            with np.load(path) as archive:
+                logits = archive["logit"].astype(np.float32)
+            labels = load_prepared(derived.prep, case["case_id"]).labels
+            outcome = strict_hits(
+                labels, find_candidates(logits), thresholds[payload["fold"]], STRICT_COVERAGE
+            )
+            found += sum(outcome.values())
+    return found
+
+
 def build_report(derived: Derived) -> str:
     """Render the aggregate localization results for every method with results on disk."""
     lines = [
@@ -224,10 +258,18 @@ def build_report(derived: Derived) -> str:
         "",
         "Design: `docs/decisions/0005-clot-localization.md`. This is localization on scans that",
         "almost all contain emboli (89 of 91; two have empty reference masks), not triage.",
-        "Values are the mean and standard deviation over the 5 test folds. No scan is shown here.",
+        "The mean and sample standard deviation are over the 5 test folds. No scan is shown here.",
         "",
-        "| Method | " + " | ".join(label for _, label in METRICS) + " |",
-        "|---|" + "---|" * len(METRICS),
+        "## FROC curve values (not an operating point)",
+        "",
+        "Each value is read off a fold's own FROC curve, so it flatters the model:",
+        "curve value, threshold chosen on the test fold.",
+        "The operating-point section below is the result to quote.",
+        "",
+        "| Method | "
+        + " | ".join(label for _, label in METRICS)
+        + " | Dice, missed counted as 0 |",
+        "|---|" + "---|" * (len(METRICS) + 1),
     ]
     names = {"model": "3D U-Net", "rule": "Intensity rule"}
     loaded = {method: _load_results(derived, method) for method in METHODS}
@@ -237,27 +279,70 @@ def build_report(derived: Derived) -> str:
         cells = []
         for key, _ in METRICS:
             values = [fold["summary"][key] for fold in folds]
-            cells.append(f"{mean(values):.2f} ± {pstdev(values):.2f}")
+            cells.append(f"{mean(values):.2f} ± {_spread(values):.2f}")
+        dice_all = [
+            sum(d for c in fold["cases"] for d in c["dice"])
+            / max(sum(len(c["clot_ids"]) for c in fold["cases"]), 1)
+            for fold in folds
+        ]
+        cells.append(f"{mean(dice_all):.2f} ± {_spread(dice_all):.2f}")
         lines.append(f"| {names[method]} ({len(folds)} folds) | " + " | ".join(cells) + " |")
+    lines += [
+        "",
+        "Dice of detected clots is computed over the clots the model touches at logit 0 only.",
+        "The last column counts every marked clot, with 0 for a clot not detected.",
+    ]
     for method, folds in loaded.items():
         if not folds:
             continue
         results = _cases(folds)
-        threshold = threshold_at(results, FP_LEVELS[1])
+        total = sum(len(r.clot_ids) for r in results)
+        validated = validation_thresholds(derived, OPERATING_FP, method)
+        if any(fold["fold"] not in validated for fold in folds):
+            lines += [
+                "",
+                f"## Operating point: {names[method]}",
+                "",
+                "No validation results exist for this method, so no operating point is reported.",
+            ]
+            continue
+        per_case = [validated[fold["fold"]] for fold in folds for _ in fold["cases"]]
+        found = sum(
+            s is not None and s >= t
+            for r, t in zip(results, per_case, strict=True)
+            for s in r.clot_scores
+        )
+        alarms = sum(
+            sum(s >= t for s in r.fp_scores) for r, t in zip(results, per_case, strict=True)
+        )
         lines += [
             "",
-            f"## Failure analysis: {names[method]}",
+            f"## Operating point and failure analysis: {names[method]}",
             "",
-            f"Clots found at the score threshold that allows {FP_LEVELS[1]} false positives per "
-            f"scan (pooled over all folds, {sum(len(r.clot_ids) for r in results)} clots).",
+            f"Each fold's threshold is set on that model's own validation scans to allow "
+            f"{OPERATING_FP} false positive per scan there, then applied to its test scans. "
+            f"Found {found} of {total} marked clots with {alarms} false alarms over "
+            f"{len(results)} scans ({alarms / len(results):.2f} per scan). "
+            "A clot is found when any candidate overlaps it by at least one voxel of the 1.5 mm "
+            "grid. A false alarm is a candidate that overlaps no marked clot.",
+        ]
+        if method == "model":
+            strict = strict_found(derived, folds, validated)
+            lines.append(
+                ""
+                if strict is None
+                else f"Stricter rule: {strict} of {total} clots are found when one candidate "
+                f"must cover at least {STRICT_COVERAGE:.0%} of the clot's voxels."
+            )
+        lines += [
             "",
             "| Group | Found | Clots | Sensitivity |",
             "|---|---|---|---|",
         ]
         lines += [
-            f"| {name} | {found} | {total} | {found / total:.2f} |"
-            for name, found, total in _subgroups(results, threshold)
-            if total
+            f"| {name} | {hit} | {count} | {hit / count:.2f} |"
+            for name, hit, count in _subgroups(results, per_case)
+            if count
         ]
     return "\n".join(lines) + "\n"
 

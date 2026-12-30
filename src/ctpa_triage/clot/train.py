@@ -152,7 +152,12 @@ def validation_dice(
     device: torch.device,
     config: TrainConfig,
 ) -> float:
-    """Return the mean soft Dice (probabilities, no threshold) over scans that contain clots."""
+    """Return the mean Dice over scans that contain clots, with logits thresholded at 0.
+
+    Voxels above logit 0 (probability 0.5) form the prediction and every marked clot voxel the
+    truth; it is a hard Dice of the whole mask, not a soft Dice and not per clot. Scans without
+    a clot are skipped.
+    """
     scores = []
     for case in cases:
         truth = case.labels > 0

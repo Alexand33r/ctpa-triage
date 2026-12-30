@@ -79,6 +79,10 @@ markers = ["integration: tests that need network access or external data"]
 branch = true
 source = ["ctpa_triage"]
 
+[tool.coverage.report]
+fail_under = 100
+show_missing = true
+
 [tool.commitizen]
 name = "cz_conventional_commits"
 version_provider = "pep621"

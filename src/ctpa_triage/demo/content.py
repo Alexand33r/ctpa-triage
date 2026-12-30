@@ -70,8 +70,9 @@ HOW_BUILT: tuple[tuple[str, str, str, str, str, str, str, str], ...] = (
         "Scans arrive",
         "Data engineering",
         "RSPECT",
-        "One study at a time is streamed from a 492 GB archive. Each file is checked against its "
-        "checksum, a failed run resumes where it stopped, and the raw files are never stored.",
+        "One study at a time is streamed from a 492 GB (compressed) archive. Each file is "
+        "checked against its checksum, a failed run resumes where it stopped, and the raw files "
+        "are never stored.",
         "Decision: stream and discard, so a laptop can process an archive larger than its disk.",
         "ADR 0003: store layout and runner",
         "docs/decisions/0003-store-layout-and-ingestion-runner.md",
@@ -82,8 +83,9 @@ HOW_BUILT: tuple[tuple[str, str, str, str, str, str, str, str], ...] = (
         "Data quality",
         "RSPECT",
         "Every study is validated. 118 were rejected into quarantine, all because the slice "
-        "geometry was inconsistent. 43 upside-down scans were found and turned back, and the "
-        "103 scans with an erased lung in an earlier version were fixed: none remain.",
+        "geometry was inconsistent. 43 upside-down scans were found and turned back. "
+        "A lung-coverage audit flagged 103 scans under an earlier version of the preprocessing; "
+        "under the final one it flags none.",
         "Decision: reject and record the reason instead of guessing, so nothing silent reaches "
         "a model.",
         "ADR 0002: volume representation and ingestion",

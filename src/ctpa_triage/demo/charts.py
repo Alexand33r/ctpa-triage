@@ -39,8 +39,8 @@ def headline_text(head: Headline) -> dict[str, str]:
             f"{_of(*large)} large ones but only {_of(*small)} small ones."
         ),
         "size": (
-            f"Clots near the centre of the lungs were found {_of(*central)} times, clots near "
-            f"the edge {_of(*peripheral)} times. Bigger clots are easier."
+            f"Clots near the centre of the scan crop were found {_of(*central)} times, clots far "
+            f"from it {_of(*peripheral)} times. Bigger clots are easier."
         ),
         "froc": (
             f"Allowing more false alarms finds more clots. The marked point is the setting used "
@@ -106,7 +106,7 @@ def _jitter(index: int) -> float:
 
 
 def size_strip(head: Headline) -> str:
-    """Chart 2: clot size on a log axis, central and peripheral in separate rows."""
+    """Chart 2: clot size on a log axis, near and far from the crop centre in separate rows."""
     volumes = [c.volume_mm3 * ML_PER_MM3 for c in head.clots]
     low, high = math.floor(math.log10(min(volumes))), math.ceil(math.log10(max(volumes)))
     left, right, width = 90.0, 620.0, 640
@@ -115,7 +115,7 @@ def size_strip(head: Headline) -> str:
         return left + (math.log10(value_ml) - low) / (high - low) * (right - left)
 
     parts: list[str] = []
-    rows = (("Central", True, 62.0), ("Peripheral", False, 150.0))
+    rows = (("Near centre", True, 62.0), ("Far from centre", False, 150.0))
     for label, central, centre in rows:
         found, total = head.group("central" if central else "peripheral")
         parts.append(f'<text x="4" y="{centre - 2:.0f}" class="lab">{label}</text>')
@@ -152,8 +152,14 @@ def size_strip(head: Headline) -> str:
 def froc_chart(head: Headline) -> str:
     """Chart 3: sensitivity against false alarms per scan, fold spread and operating point."""
     left, top, plot_w, plot_h = 54.0, 14.0, 560.0, 250.0
-    curves = np.vstack(head.froc)
-    lower, upper, mean = curves.min(axis=0), curves.max(axis=0), curves.mean(axis=0)
+    all_curves = np.vstack(head.froc)
+    seen = ~np.isnan(all_curves).all(axis=0)
+    curves, grid = all_curves[:, seen], GRID[seen]
+    lower, upper, mean = (
+        np.nanmin(curves, axis=0),
+        np.nanmax(curves, axis=0),
+        np.nanmean(curves, axis=0),
+    )
 
     def x_of(fp: float) -> float:
         return left + fp / float(GRID[-1]) * plot_w
@@ -161,10 +167,10 @@ def froc_chart(head: Headline) -> str:
     def y_of(sens: float) -> float:
         return top + (1 - sens) * plot_h
 
-    band = [(x_of(g), y_of(u)) for g, u in zip(GRID, upper, strict=True)]
-    band += [(x_of(g), y_of(v)) for g, v in zip(GRID[::-1], lower[::-1], strict=True)]
+    band = [(x_of(g), y_of(u)) for g, u in zip(grid, upper, strict=True)]
+    band += [(x_of(g), y_of(v)) for g, v in zip(grid[::-1], lower[::-1], strict=True)]
     path = " ".join(f"{x:.1f},{y:.1f}" for x, y in band)
-    line = " ".join(f"{x_of(g):.1f},{y_of(m):.1f}" for g, m in zip(GRID, mean, strict=True))
+    line = " ".join(f"{x_of(g):.1f},{y_of(m):.1f}" for g, m in zip(grid, mean, strict=True))
     parts = [f'<polygon points="{path}" class="band"/><polyline points="{line}" class="mean"/>']
     for tick in range(5):
         parts.append(

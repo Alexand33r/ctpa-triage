@@ -113,6 +113,28 @@ def evaluate_case(
     )
 
 
+def strict_hits(
+    reference: NDArray[np.uint8],
+    candidates: Candidates,
+    threshold: float,
+    min_coverage: float,
+) -> dict[int, bool]:
+    """For each reference clot, is it covered by one candidate at or above ``threshold``?
+
+    A clot counts when a single candidate scoring at least ``threshold`` contains at least
+    ``min_coverage`` of the clot's voxels. This is stricter than the detection rule, which needs
+    only one overlapping voxel.
+    """
+    qualifying = np.flatnonzero(candidates.scores >= threshold) + 1
+    outcome: dict[int, bool] = {}
+    for clot in (int(v) for v in np.unique(reference) if v):
+        mask = reference == clot
+        inside = candidates.labels[mask]
+        counts = np.bincount(inside[np.isin(inside, qualifying)], minlength=1)
+        outcome[clot] = bool(counts.max() / mask.sum() >= min_coverage)
+    return outcome
+
+
 def is_central(reference: NDArray[np.uint8], clot: int) -> bool:
     """True when the clot centroid lies within half of the lung crop's half-extent of its centre.
 
@@ -126,13 +148,25 @@ def is_central(reference: NDArray[np.uint8], clot: int) -> bool:
     return bool(np.linalg.norm(offset) < CENTRAL_RADIUS)
 
 
+def _threshold_grid(hits: NDArray[np.float64], fps: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Every distinct score plus one value above all of them (nothing is called positive there).
+
+    Scores are logits, so they are not bounded by 1. Minus infinity (a filter weight of 0)
+    is kept as a threshold but never sets the sentinel.
+    """
+    scores = np.concatenate([hits, fps])
+    finite = scores[np.isfinite(scores)]
+    top = float(finite.max()) + 1.0 if len(finite) else 1.0
+    return np.unique(np.concatenate([scores, [top]]))
+
+
 def froc_curve(results: list[CaseResult]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Return ``(false positives per scan, sensitivity)`` over every score threshold."""
     total = sum(len(result.clot_ids) for result in results)
     hits = np.array([s for r in results for s in r.clot_scores if s is not None])
     fps = np.array([s for r in results for s in r.fp_scores])
-    thresholds = np.unique(np.concatenate([hits, fps, [1.0 + 1e-9]]))[::-1]
-    sensitivity = np.array([(hits >= t).sum() / total for t in thresholds])
+    thresholds = _threshold_grid(hits, fps)[::-1]
+    sensitivity = np.array([(hits >= t).sum() / max(total, 1) for t in thresholds])
     per_scan = np.array([(fps >= t).sum() / len(results) for t in thresholds])
     return per_scan, sensitivity
 
@@ -148,7 +182,7 @@ def threshold_at(results: list[CaseResult], fp_per_scan: float) -> float:
     """Return the lowest score threshold that keeps false positives within ``fp_per_scan``."""
     fps = np.array([score for result in results for score in result.fp_scores])
     hits = np.array([s for r in results for s in r.clot_scores if s is not None])
-    candidates = np.unique(np.concatenate([hits, fps, [1.0 + 1e-9]]))
+    candidates = _threshold_grid(hits, fps)
     allowed = [t for t in candidates if (fps >= t).sum() / len(results) <= fp_per_scan]
     return float(min(allowed))
 

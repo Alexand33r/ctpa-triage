@@ -19,9 +19,13 @@ WINDOW_HU = (-150.0, 450.0)
 ML_PER_MM3 = 1e-3
 
 
+# CAD-PE volumes are left-posterior-superior (x to the patient's left, y posterior, z superior;
+# `read_nrrd` enforces it). NIfTI affines are right-anterior-superior, so x and y get a minus sign.
+CROP_AFFINE = np.diag([-MODEL_MM, -MODEL_MM, MODEL_MM, 1.0])
+
+
 def _save(array: NDArray[np.uint8], path: Path) -> None:
-    affine = np.diag([MODEL_MM, MODEL_MM, MODEL_MM, 1.0])
-    nib.save(nib.Nifti1Image(np.transpose(array, (2, 1, 0)), affine), path)
+    nib.save(nib.Nifti1Image(np.transpose(array, (2, 1, 0)), CROP_AFFINE), path)
 
 
 def predicted_mask(logits: NDArray[np.float32], score_threshold: float) -> NDArray[np.uint8]:
@@ -154,15 +158,24 @@ VESSEL_FILES = ("lung_arteries", "lung_veins", "lung_airways")
 def export_vessels(segmentation_dir: Path, directory: Path) -> bool:
     """Copy the TotalSegmentator ``lung_vessels`` arteries and veins as small NIfTI masks.
 
-    Returns False when the segmentation is missing. The masks share the grid of ``ct``.
+    Returns False when the segmentation is missing. The masks must share the grid of ``ct``
+    (checked) and are written with its orientation.
+
+    Raises:
+        ValueError: a mask does not have the shape of the exported CT.
     """
     sources = [segmentation_dir / f"{name}.nii.gz" for name in VESSEL_FILES]
     if not all(source.is_file() for source in sources):
         return False
+    shape = nib.Nifti1Image.from_filename(directory / "ct.nii.gz").shape
     for name, source in zip(VESSEL_FILES, sources, strict=True):
         image = nib.Nifti1Image.from_filename(source)
         data = (np.asanyarray(image.dataobj) > 0).astype(np.uint8)
-        nib.save(nib.Nifti1Image(data, image.affine), directory / f"{name}.nii.gz")
+        if data.shape != shape:
+            raise ValueError(
+                f"{source.parent.name}: {name} shape {data.shape} differs from {shape}"
+            )
+        nib.save(nib.Nifti1Image(data, CROP_AFFINE), directory / f"{name}.nii.gz")
     return True
 
 

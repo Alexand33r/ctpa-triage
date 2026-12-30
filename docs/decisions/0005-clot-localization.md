@@ -192,3 +192,30 @@ The candidate set and the 18 settings are unchanged. This is recorded before the
 **Check.** A test keeps logits 12, 15 and 20 as three different scores after a float16 save and
 load, and another test asserts that found/missed in the exported findings equals the headline rule
 for the same scan and threshold. v1 files keep their probability volumes and are not re-read.
+
+## Addendum 2026-12-30 (fourth, after the AI reviews): evaluation code fixes and orientation
+
+Written before any v2 test result was produced or read. Three AI reviewers (a sceptical chest
+radiologist, an ML scientist and a data engineer; no clinician took part) read the code and
+documents. See `docs/ai-review-2026-12-30.md`. Changes that touch evaluation:
+
+- **No numeric change to the protocol.** The FROC code used the sentinel `1.0 + 1e-9` as "above
+  every score", which was right for probabilities but wrong for logits (scores above 1) and let
+  `threshold_at` raise when nothing qualifies. The sentinel is now the largest finite score plus
+  one, and minus infinity (anatomy weight 0) is handled. Candidate rule, ranking, ties and
+  thresholds are unchanged.
+- **Spread** over folds is the sample standard deviation (n - 1), not the population one.
+- **Report.** Failure tables and the headline use each fold's own validation threshold at 1 false
+  positive per scan (never a pooled test threshold) and quote whole numbers plus the false alarms
+  observed. FROC values are labelled "curve value, threshold chosen on the test fold". Per-fold
+  curves are not interpolated beyond the false alarm rate the fold reaches.
+- **Extra rows, read-only.** Dice over all marked clots with 0 for undetected ones, and a
+  stricter hit rule (one candidate must cover at least 10% of the clot's voxels), computed from
+  the saved logits. They do not replace the primary rule (any overlap of one voxel on the 1.5 mm
+  grid).
+- **Orientation.** All 182 CAD-PE NRRD files are `left-posterior-superior` with positive,
+  axis-aligned directions; the reader now refuses anything else. NIfTI affines are
+  right-anterior-superior, so exported volumes use `diag(-1.5, -1.5, 1.5)`. Before this the
+  viewer's left/right and front/back labels were mirrored. Metrics are unaffected: no metric
+  reads an affine. TotalSegmentator ran on the crop written with an identity affine (same array,
+  same grid); artery masks are now checked to have the crop's shape and 1.5 mm voxels.

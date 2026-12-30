@@ -13,6 +13,8 @@ from transformers import AutoModel
 from ctpa_triage.store.volume_store import StoreLayout, read_volume
 
 MODEL_NAME = "facebook/dinov2-small"
+# Hugging Face commit of the model repository (the newest on 2026-12-30, Apache-2.0).
+MODEL_REVISION = "ed25f3a31f01632728cabb09d1542f84ab7b0056"
 SLAB_COUNT = 16
 SLAB_HALF_WIDTH_MM = 4.0
 WINDOW_LEVEL_HU = 100.0
@@ -35,7 +37,7 @@ def pick_device() -> torch.device:
 
 def load_encoder(device: torch.device) -> Encoder:
     """Load the frozen DINOv2 encoder; the weights come from the Hugging Face cache."""
-    model = AutoModel.from_pretrained(MODEL_NAME).to(device).eval()
+    model = AutoModel.from_pretrained(MODEL_NAME, revision=MODEL_REVISION).to(device).eval()
     for parameter in model.parameters():
         parameter.requires_grad_(False)
 

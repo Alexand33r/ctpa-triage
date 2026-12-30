@@ -52,13 +52,28 @@ BASELINE = Setting(0.0, 1.0)
 SETTINGS = tuple(Setting(m, w) for m in MARGINS_MM for w in WEIGHTS)
 
 
-def artery_distance(arteries_path: Path) -> NDArray[np.float32]:
+def artery_distance(
+    arteries_path: Path, shape: tuple[int, int, int] | None = None
+) -> NDArray[np.float32]:
     """Distance in mm from every voxel to the nearest lung-artery voxel, in crop (z, y, x) order.
 
+    The segmentation ran on the 1.5 mm crop written by ``write_hu_crop``, so it must share its
+    grid. When ``shape`` (the crop's z, y, x shape) is given it is checked, and so is the voxel
+    size of the file.
+
     An empty mask gives an infinite distance everywhere.
+
+    Raises:
+        ValueError: the mask does not have the crop's shape or a 1.5 mm voxel grid.
     """
     image = nib.Nifti1Image.from_filename(arteries_path)
     mask = np.transpose(np.asanyarray(image.dataobj) > 0, (2, 1, 0))
+    if shape is not None and mask.shape != shape:
+        raise ValueError(f"{arteries_path.parent.name}: artery mask {mask.shape} != crop {shape}")
+    if not np.allclose(np.abs(np.diag(image.affine)[:3]), MODEL_MM) or not np.allclose(
+        image.affine[:3, :3], np.diag(np.diag(image.affine)[:3])
+    ):
+        raise ValueError(f"{arteries_path.parent.name}: artery mask is not on the 1.5 mm crop grid")
     if not mask.any():
         return np.full(mask.shape, np.inf, dtype=np.float32)
     return np.asarray(ndimage.distance_transform_edt(~mask, sampling=MODEL_MM), dtype=np.float32)
@@ -98,7 +113,9 @@ def case_results(
     case = load_prepared(prep_dir, case_id)
     with np.load(pred_dir / f"{case_id}.npz") as archive:
         logits = archive["logit"].astype(np.float32)
-    distance = artery_distance(vessels_dir / f"seg_{case_id}" / "lung_arteries.nii.gz")
+    distance = artery_distance(
+        vessels_dir / f"seg_{case_id}" / "lung_arteries.nii.gz", case.image.shape
+    )
     candidates = find_candidates(logits)
     operating = find_candidates(logits, OPERATING_THRESHOLD)
     results = {}

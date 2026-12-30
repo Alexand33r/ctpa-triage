@@ -663,7 +663,7 @@ PIPELINE = (
     ("You can click it", "Tests, CI, model card, weights", "Software", "CAD-PE"),
 )
 PIPELINE_CAPTIONS = (
-    "Scans arrive one at a time from a 492 GB archive: 7,161 studies.",
+    "Scans arrive one at a time from a 492 GB (compressed) archive: 7,161 studies.",
     "Bad scans are caught: 118 rejected, upside-down ones turned.",
     "Each scan is cleaned and cropped to the lungs.",
     "A 3D neural network looks at the volume in patches.",

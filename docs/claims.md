@@ -17,28 +17,31 @@ no v2 result exists.
 - fix wording: the fact is true, the sentence is not (wrong scope, wrong number, overstated).
 - unsourced - remove: no source exists. Delete the sentence.
 
-## Unsourced: delete these
+## Unsourced sentences: removed (2026-12-30, after the AI reviews)
 
-1. U1, README "Problem": "A radiologist reads CTPA studies in the order they arrive. A PE found late is a
-   patient who waited." No source. Remove, or cite a paper on worklist delay.
-2. U2, README "Problem": "A triage model that moves likely PE to the top of the worklist could
-   shorten that wait." A hypothesis, no source and no measured wait time. Remove, or word it as the
-   project's motivation, not a fact.
-3. U3, film shot 3 and `docs/medical-sources.md` last paragraph: "Lung arteries carry blood from the
-   heart to the lungs and lung veins carry it back; airways carry air." The paragraph sits under the
-   source table but has no source in it. Add an NHS or textbook link, or remove the labels' wording.
-4. U4, model card Limits: "One scanner family mix from one dataset." Meaningless and unsourced (the
-   scanner mix of CAD-PE is not documented in this repository). Remove, keep "one dataset".
-5. U5, README "Limitations": "Sixteen axial slabs can miss small emboli, and pooling treats all slabs
-   alike." Reasoning only; ADR 0004 states it as a risk, not a measurement. Keep only if worded as a risk.
-6. U6, film shot 2 spoken caption "A blocked lung artery needs urgent treatment." The wording
-   "needs urgent treatment" is on the NHS page, but the cited sentence is about severe symptoms and
-   hospital treatment. Acceptable only with the NHS link on the end card or in docs; listed in C3 below.
-   Counted here because the register cannot show an exact quote on the page.
+All seven were removed or reworded; none remains in README, model card or `docs/`.
 
-7. C84, "Minutes count": no source (already dropped from the film; the register row is the proof to keep it out).
+1. U1, U2 (README "Problem": worklist delay and benefit of triage): replaced by a "Motivation"
+   paragraph that makes no factual claim about wait times.
+2. U3 (arteries, veins, airways): now sourced to NHLBI (blood flow and lungs pages) in
+   `docs/medical-sources.md`; "airways carry air" is dropped from the layer text.
+3. U4 ("One scanner family mix"): removed; the model card says the scanner and protocol mix of
+   CAD-PE is not documented here.
+4. U5 ("Sixteen axial slabs can miss small emboli"): reworded as a design risk, not a measurement.
+5. U6 ("A blocked lung artery needs urgent treatment"): kept in the film only with the NHS link in
+   `docs/medical-sources.md`.
+6. C84 ("Minutes count"): removed everywhere (grep found no occurrence in source or docs).
 
-Not unsourced but withdrawn or wrong today (see the table): C1 to C6, C9, C25, C26, C30, C50/C51, C58.
+Fixed in the same pass: C1 to C6 and C9 (README, `docs/clot-results.md`, model card now lead with
+95 of 317 at 1.08 false alarms per scan; the old figures are named as withdrawn), C25 (6 of 317
+clots lost, counted from the prepared files: e0032, e0119, e0169, e0367, e0505, e0778), C26
+(89 of 91), C50/C51 (491.6 GB compressed for the train rows, 533 GB for the whole archive including
+test), C58 ("a lung-coverage audit flagged 103 scans under an earlier version, none under the
+final one"), C32 and the RSPECT one-study-per-patient statement (an assumption, not verified).
+Still open: the live page `docs/demo/index.html` and the film still show v1 text until they are
+rebuilt from the final model; C38 (release checked: it exists and is now marked superseded; the
+v1 weights do not load in current code); C42 (the CAD-PE paper abstract gives 75% at 2 and 70% at
+1 false positives per scan on its 20-scan evaluation set, checked 2026-12-30).
 
 ## Result files used
 
@@ -60,6 +63,8 @@ Not unsourced but withdrawn or wrong today (see the table): C1 to C6, C9, C25, C
     threshold chosen on the same fold, which is why it must not be called an operating-point result.
   - Intensity rule: 0 of 317 at any setting; Dice 0.03 (0.01).
   - Scans without a reference clot: 002 and 031, so 89 of 91 contain clots.
+  (Spread over folds in the new report is the sample standard deviation, so the sd values in
+  rows C1 to C5 are slightly larger: 0.52 ± 0.13, 0.56 ± 0.12, 0.62 ± 0.09, Dice 0.14 ± 0.08.)
 
 ## Register
 

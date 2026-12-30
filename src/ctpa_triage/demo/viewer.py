@@ -171,7 +171,8 @@ function buildList(id){
   const list=view.querySelector('.cliplist');list.textContent='';
   const data=findings[id];
   data.clots.map(function(c){return {key:'clot',cls:c.outcome,centre:c.centre,
-    label:'Clot '+c.id+', '+c.volume_ml+' ml, '+(c.central?'central':'peripheral'),
+    label:'Clot '+c.id+', '+c.volume_ml+' ml, '
+      +(c.central?'near the chest centre':'far from the chest centre'),
     text:c.outcome==='found'?'The model found it':'The model missed it'};})
   .concat((data.false_alarms||[]).map(function(a,i){return {key:'alarm',cls:'false_alarm',
     centre:a.centre,label:'False alarm '+(i+1)+', '+a.volume_ml+' ml',
@@ -286,7 +287,7 @@ def viewer_section(findings: list[dict[str, object]], note: str) -> str:
         f'data-vessels="{int(bool(item.get("vessels")))}" hidden>'
         f"<b>Findings (research only, computed from the masks):</b><br>"
         f"Doctor: {item['reference_clots']} marked clots, {item['reference_volume_ml']} ml "
-        f"in total, {item['reference_central']} central.<br>"
+        f"in total, {item['reference_central']} near the chest centre.<br>"
         f"Model: found {item['reference_found']} of them and raised "
         f"{_alarms(item)} false alarms.</p>"
         for item in findings

@@ -3,7 +3,7 @@
 Every number shown to the public comes from here: per marked clot found or missed at the
 operating point (the threshold of each fold's model comes from that model's own validation
 scans), the false alarms actually observed at it, and the sensitivity against false alarms for
-every fold.
+every fold (undefined, NaN, beyond the false alarm rate a fold's curve reaches).
 """
 
 import json
@@ -93,7 +93,10 @@ def compute(
             false_alarms += sum(s >= threshold for s in result.fp_scores)
         per_scan, sensitivity = froc_curve(test)
         order = np.argsort(per_scan, kind="stable")
-        curves.append(np.interp(GRID, per_scan[order], sensitivity[order]))
+        # No extrapolation: beyond the false alarm rates this fold's curve reaches it is undefined.
+        curves.append(
+            np.interp(GRID, per_scan[order], sensitivity[order], left=np.nan, right=np.nan)
+        )
     volumes = [c.volume_mm3 for c in clots]
     low, high = np.percentile(volumes, [100 / 3, 200 / 3])
     return Headline(clots, false_alarms, len(results), float(low), float(high), curves)

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import nibabel as nib
 import numpy as np
 import pytest
 import torch
@@ -269,8 +270,21 @@ def test_train_evaluate_and_report(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     report = build_report(derived)
     assert "3D U-Net (1 folds)" in report
     assert "Intensity rule" in report
-    assert "central" in report
-    assert "Failure analysis" in report
+    assert "curve value, threshold chosen on the test fold" in report
+    assert "No validation results exist for this method" in report
+    assert "Operating point" in report
+    assert "Stricter rule" not in report
+    evaluate_fold(derived, 0, "model", TINY, CPU, split="val")
+    evaluate_fold(derived, 0, "rule", TINY, CPU, split="val")
+    report = build_report(derived)
+    assert "Found " in report
+    assert "false alarms over" in report
+    assert "Stricter rule: " in report
+    assert "near the chest centre" in report
+    assert "Dice, missed counted as 0" in report
+    for path in derived.pred.glob("*.npz"):
+        path.unlink()
+    assert "Stricter rule" not in build_report(derived)
     assert build_report(Derived(tmp_path / "empty")).count("|") > 0
     monkeypatch.setattr(run_module, "train_fold", lambda *a, **k: Path("x"))
     assert train_one(derived, 1, TINY, CPU) == Path("x")
@@ -428,8 +442,11 @@ def test_the_head_can_express_confidence() -> None:
     assert float(probability[y == 0].max()) < 0.05
 
 
+_axcodes: Any = nib.aff2axcodes
+_apply: Any = nib.affines.apply_affine
+
+
 def test_export_vessels_copies_masks_and_flags_missing(tmp_path: Path) -> None:
-    import nibabel as nib
 
     nifti: Any = nib.Nifti1Image
 
@@ -440,6 +457,7 @@ def test_export_vessels_copies_masks_and_flags_missing(tmp_path: Path) -> None:
     out = tmp_path / "out"
     out.mkdir()
     assert export_vessels(seg, out) is False
+    nib.save(nifti(np.zeros((4, 4, 4), np.uint8), np.eye(4)), out / "ct.nii.gz")
     for name in VESSEL_FILES:
         data = np.zeros((4, 4, 4), np.uint8)
         data[1, 1, 1] = 7
@@ -447,6 +465,10 @@ def test_export_vessels_copies_masks_and_flags_missing(tmp_path: Path) -> None:
     assert export_vessels(seg, out) is True
     saved = nib.Nifti1Image.from_filename(out / "lung_veins.nii.gz")
     assert int(np.asanyarray(saved.dataobj).max()) == 1
+    assert _axcodes(saved.affine) == ("L", "P", "S")
+    nib.save(nifti(np.zeros((5, 4, 4), np.uint8), np.eye(4)), seg / "lung_veins.nii.gz")
+    with pytest.raises(ValueError, match="differs"):
+        export_vessels(seg, out)
 
     derived = Derived(tmp_path / "data")
     write_prepared(derived.prep, ["001"])
@@ -462,6 +484,32 @@ def test_export_vessels_copies_masks_and_flags_missing(tmp_path: Path) -> None:
     )
     assert findings[0]["vessels"] is True
     assert (tmp_path / "e" / "001" / "lung_arteries.nii.gz").is_file()
+
+
+def test_exported_orientation_matches_the_nrrd_direction(tmp_path: Path) -> None:
+    """A marker on the patient's left stays on the left from NRRD to NIfTI (LPS to RAS)."""
+
+    from ctpa_triage.clot.export import CROP_AFFINE, _save
+    from ctpa_triage.demo.nrrd import read_nrrd
+
+    voxels = np.zeros((4, 5, 6), np.int16)  # (z, y, x)
+    voxels[3, 1, 5] = 1  # high x = left, low y = anterior, high z = superior in LPS
+    header = (
+        "NRRD0004\ntype: short\ndimension: 3\nspace: left-posterior-superior\n"
+        "sizes: 6 5 4\nspace directions: (1.5,0,0) (0,1.5,0) (0,0,1.5)\n"
+        "kinds: domain domain domain\nendian: little\nencoding: raw\n\n"
+    )
+    (tmp_path / "a.nrrd").write_bytes(header.encode() + voxels.astype("<i2").tobytes())
+    read = read_nrrd(tmp_path / "a.nrrd").voxels
+    _save((read > 0).astype(np.uint8), tmp_path / "m.nii.gz")
+    image = nib.Nifti1Image.from_filename(tmp_path / "m.nii.gz")
+    assert _axcodes(image.affine) == ("L", "P", "S")
+    x, y, z = (int(v[0]) for v in np.nonzero(np.asanyarray(image.dataobj)))
+    world = _apply(image.affine, (x, y, z))
+    assert world[0] < 0  # RAS world: negative x is the patient's left
+    assert y == 1  # a low y index stays at the anterior end (axcode P: y grows to posterior)
+    assert world[2] > 0  # superior
+    assert np.array_equal(image.affine, CROP_AFFINE)
 
 
 def test_exported_outcomes_equal_the_headline_rule(tmp_path: Path) -> None:

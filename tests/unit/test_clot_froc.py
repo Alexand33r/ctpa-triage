@@ -11,6 +11,7 @@ from ctpa_triage.clot.froc import (
     find_candidates,
     froc_curve,
     sensitivity_at,
+    strict_hits,
     summarize,
     threshold_at,
 )
@@ -122,3 +123,40 @@ def test_saturated_scores_stay_distinct_after_saving(tmp_path: Path) -> None:
     with np.load(path) as archive:
         scores = find_candidates(archive["logit"].astype(np.float32)).scores
     assert sorted(scores.tolist()) == [12.0, 15.0, 20.0]
+
+
+def test_scores_above_one_and_minus_infinity_do_not_break_the_curve() -> None:
+    """Logits are unbounded: the 'nothing is positive' threshold sits above every score."""
+    results = [
+        CaseResult("a", [1, 2], [12.0, None], [10.0, 20.0], [True, False], [15.0, 9.0], []),
+        CaseResult("b", [], [], [], [], [20.0, -np.inf], []),
+    ]
+    per_scan, sensitivity = froc_curve(results)
+    assert per_scan[0] == 0.0
+    assert sensitivity[0] == 0.0
+    assert threshold_at(results, 0) > 20.0
+    assert threshold_at(results, 0.5) == pytest.approx(20.0)
+    assert sensitivity_at(results, 0.5) == 0.0
+    assert sensitivity_at(results, 2) == 0.5
+    only_negative_infinity = [CaseResult("c", [1], [None], [1.0], [True], [-np.inf], [])]
+    assert threshold_at(only_negative_infinity, 0) > -np.inf
+    assert threshold_at([CaseResult("d", [], [], [], [], [], [])], 1) == 1.0
+
+
+def test_strict_hits_need_coverage_by_one_candidate_above_the_threshold() -> None:
+    reference = np.zeros((1, 1, 20), np.uint8)
+    reference[0, 0, 0:10] = 1
+    reference[0, 0, 12:14] = 2
+    reference[0, 0, 16:18] = 3
+    labels = np.zeros((1, 1, 20), np.int32)
+    labels[0, 0, 9] = 1  # covers 1 of 10 voxels of clot 1 (10%)
+    labels[0, 0, 12] = 2  # covers 1 of 2 voxels of clot 2 but scores too low
+    labels[0, 0, 15:17] = 3  # covers 1 of 2 voxels of clot 3
+    candidates = Candidates(labels, np.array([5.0, -1.0, 4.0]))
+    assert strict_hits(reference, candidates, 0.0, 0.1) == {1: True, 2: False, 3: True}
+    assert strict_hits(reference, candidates, 0.0, 0.6) == {1: False, 2: False, 3: False}
+    assert strict_hits(reference, Candidates(np.zeros_like(labels), np.zeros(0)), 0.0, 0.1) == {
+        1: False,
+        2: False,
+        3: False,
+    }

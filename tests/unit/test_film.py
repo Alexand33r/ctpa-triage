@@ -296,6 +296,9 @@ def test_headline_numbers_groups_and_selection(tmp_path: Path) -> None:
     assert totals == 20
     assert sum(head.group(g)[1] for g in ("central", "peripheral")) == 20
     assert len(head.froc) == 5
+    for curve in head.froc:  # no extrapolation past the largest false alarm rate of a fold
+        assert np.isnan(curve[-1])
+        assert not np.isnan(curve[0])
     multi = [
         CaseResult(
             f"m{i}", [1, 2, 3], [0.9, None, 0.9 if i % 2 else None], [10.0] * 3, [True] * 3, [], []

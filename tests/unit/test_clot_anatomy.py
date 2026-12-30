@@ -36,7 +36,7 @@ def write_arteries(path: Path, voxel: tuple[int, int, int] | None) -> None:
     if voxel is not None:
         data[voxel] = 1
     path.parent.mkdir(parents=True, exist_ok=True)
-    nib.save(nifti(data, np.eye(4)), path)
+    nib.save(nifti(data, np.diag([1.5, 1.5, 1.5, 1.0])), path)
 
 
 def test_artery_distance_in_mm_and_empty_mask(tmp_path: Path) -> None:
@@ -46,6 +46,21 @@ def test_artery_distance_in_mm_and_empty_mask(tmp_path: Path) -> None:
     assert distance[4, 3, 4] == pytest.approx(3.0)
     write_arteries(tmp_path / "b.nii.gz", None)
     assert np.isinf(artery_distance(tmp_path / "b.nii.gz")).all()
+
+
+def test_artery_mask_must_match_the_crop_grid(tmp_path: Path) -> None:
+    write_arteries(tmp_path / "a.nii.gz", (2, 3, 4))
+    assert artery_distance(tmp_path / "a.nii.gz", (32, 32, 32)).shape == (32, 32, 32)
+    with pytest.raises(ValueError, match="!= crop"):
+        artery_distance(tmp_path / "a.nii.gz", (32, 32, 31))
+    data = np.zeros((4, 4, 4), np.uint8)
+    for name, affine in (
+        ("size", np.eye(4)),
+        ("rotated", np.array([[0, 1.5, 0, 0], [1.5, 0, 0, 0], [0, 0, 1.5, 0], [0, 0, 0, 1.0]])),
+    ):
+        nib.save(nifti(data, affine), tmp_path / f"{name}.nii.gz")
+        with pytest.raises(ValueError, match=r"1\.5 mm crop grid"):
+            artery_distance(tmp_path / f"{name}.nii.gz")
 
 
 def test_filter_candidates_keeps_near_and_weights_far() -> None:

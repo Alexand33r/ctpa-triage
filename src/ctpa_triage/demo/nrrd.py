@@ -25,6 +25,9 @@ _LABEL_TYPES = {
 }
 
 
+SUPPORTED_SPACE = "left-posterior-superior"
+
+
 class NrrdError(Exception):
     """The file is not a 3D gzip int16 NRRD with axis-aligned spacing."""
 
@@ -48,7 +51,9 @@ def _spacings(value: str) -> tuple[float, float, float]:
         off_axis = [abs(part) for index, part in enumerate(vector) if index != axis]
         if any(part > 1e-6 for part in off_axis):
             raise NrrdError("the volume is not axis-aligned")
-        lengths.append(abs(vector[axis]))
+        if vector[axis] <= 0:
+            raise NrrdError("axis directions must be positive")
+        lengths.append(vector[axis])
     return lengths[0], lengths[1], lengths[2]
 
 
@@ -70,6 +75,8 @@ def _parse(path: Path) -> _Parsed:
         key, separator, value = line.partition(":")
         if separator and not line.startswith("#"):
             fields[key.strip()] = value.strip()
+    if fields.get("space") != SUPPORTED_SPACE:
+        raise NrrdError(f"only the {SUPPORTED_SPACE} space is supported")
     if fields.get("dimension") != "3":
         raise NrrdError("only 3D volumes are supported")
     if fields.get("encoding") not in _ENCODINGS:
@@ -93,6 +100,9 @@ def _decode(parsed: _Parsed, dtype: str) -> NDArray[np.generic]:
 
 def read_nrrd(path: Path) -> NrrdVolume:
     """Read a gzip or raw int16 NRRD whose axes are x, y, z.
+
+    The axes run to the patient's left (x), posterior (y) and superior (z): the header must say
+    ``left-posterior-superior`` with positive axis-aligned directions, so no flip is hidden.
 
     Raises:
         NrrdError: the file is not an NRRD, or its type, encoding or geometry is unsupported.

@@ -86,6 +86,7 @@ def test_read_nrrd_round_trip(tmp_path: Path) -> None:
         ({"directions": "(1,0,0) (0,1,0)"}, "three 3D"),
         ({"directions": "(1,0) (0,1) (0,0,1)"}, "three 3D"),
         ({"directions": "(1,0.5,0) (0,1,0) (0,0,1)"}, "axis-aligned"),
+        ({"directions": "(-1,0,0) (0,1,0) (0,0,1)"}, "positive"),
     ],
 )
 def test_read_nrrd_rejects(tmp_path: Path, kwargs: dict[str, Any], message: str) -> None:
@@ -105,6 +106,7 @@ def test_read_nrrd_rejects_other_headers(tmp_path: Path) -> None:
         (base.replace("dimension: 3", "dimension: 2"), "3D"),
         (base.replace("type: short", "type: float"), "int16"),
         (base.replace("endian: little", "endian: big"), "little-endian"),
+        (base.replace("left-posterior-superior", "right-anterior-superior"), "space is"),
     ):
         write_nrrd(path, voxels, header=header)
         with pytest.raises(NrrdError, match=message):
@@ -389,3 +391,15 @@ def test_cli_headline_from_results(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(cli_module, "validation_thresholds", lambda _d, _fp: {})
     monkeypatch.setattr(cli_module, "compute", lambda _r, _f, _t: head)
     assert cli_module._headline(derived) is head
+
+
+def test_froc_chart_ignores_false_alarm_rates_no_fold_reaches() -> None:
+    from ctpa_triage.demo.charts import froc_chart
+
+    curve = np.linspace(0.2, 0.9, GRID.size)
+    short = curve.copy()
+    short[GRID > 2.0] = np.nan
+    gone = np.full(GRID.size, np.nan)
+    head = synthetic_head()
+    head = Headline(head.clots, 12, 10, 300.0, 3000.0, [short, curve, gone])
+    assert froc_chart(head).startswith("<svg")
