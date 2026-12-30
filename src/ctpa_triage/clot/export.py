@@ -8,6 +8,7 @@ from typing import Any
 import nibabel as nib
 import numpy as np
 from numpy.typing import NDArray
+from scipy import ndimage
 
 from ctpa_triage.clot.data import MODEL_MM, PreparedCase
 from ctpa_triage.clot.froc import CANDIDATE_THRESHOLD, find_candidates, is_central
@@ -35,6 +36,43 @@ def predicted_mask(probability: NDArray[np.float32], score_threshold: float) -> 
     return remap[candidates.labels]
 
 
+OUTCOME_FILES = ("found", "missed", "false_alarm")
+LUNG_AIR_HU = -400
+
+
+def lung_outline(image: NDArray[np.int16]) -> NDArray[np.uint8]:
+    """Return a display-only lung mask: air in the crop that does not touch its sides.
+
+    The two largest such components are kept. It is used to draw the lung outline, never to
+    measure anything.
+    """
+    labels, count = ndimage.label(image < LUNG_AIR_HU)
+    if count == 0:
+        return np.zeros(image.shape, dtype=np.uint8)
+    border = np.unique(
+        np.concatenate(
+            [
+                labels[:, 0].ravel(),
+                labels[:, -1].ravel(),
+                labels[:, :, 0].ravel(),
+                labels[:, :, -1].ravel(),
+            ]
+        )
+    )
+    sizes = np.bincount(labels.ravel(), minlength=count + 1)
+    sizes[border] = 0
+    sizes[0] = 0
+    keep = np.argsort(sizes)[::-1][:2]
+    keep = keep[sizes[keep] > 0]
+    return np.isin(labels, keep).astype(np.uint8)
+
+
+def _centre_xyz(mask: NDArray[np.bool_]) -> list[float]:
+    """Centroid of a mask as voxel coordinates in NIfTI (x, y, z) order."""
+    z, y, x = ndimage.center_of_mass(mask)
+    return [round(float(x), 1), round(float(y), 1), round(float(z), 1)]
+
+
 def export_case(
     case: PreparedCase,
     probability: NDArray[np.float32],
@@ -53,8 +91,40 @@ def export_case(
     _save(np.rint(scaled).astype(np.uint8), directory / "ct.nii.gz")
     _save((case.labels > 0).astype(np.uint8), directory / "truth.nii.gz")
     _save((model > 0).astype(np.uint8), directory / "model.nii.gz")
+    _save(lung_outline(case.image), directory / "lungs.nii.gz")
+    _save(case.labels, directory / "clots.nii.gz")
+    _save(model, directory / "model_regions.nii.gz")
     reference = sorted(int(v) for v in np.unique(case.labels) if v)
     found = sum(bool(model[case.labels == clot].any()) for clot in reference)
+    outcome_masks = {name: np.zeros(case.labels.shape, dtype=np.uint8) for name in OUTCOME_FILES}
+    clots: list[dict[str, Any]] = []
+    for clot in reference:
+        mask = case.labels == clot
+        outcome = "found" if model[mask].any() else "missed"
+        outcome_masks[outcome][mask] = 1
+        clots.append(
+            {
+                "id": clot,
+                "outcome": outcome,
+                "volume_ml": round(case.clot_volume_mm3[clot] * ML_PER_MM3, 2),
+                "central": is_central(case.labels, clot),
+                "centre": _centre_xyz(mask),
+            }
+        )
+    alarms: list[dict[str, Any]] = []
+    for region in range(1, int(model.max()) + 1):
+        mask = model == region
+        if not (mask & (case.labels > 0)).any():
+            outcome_masks["false_alarm"][mask] = 1
+            alarms.append(
+                {
+                    "id": region,
+                    "volume_ml": round(float(mask.sum()) * MODEL_MM**3 * ML_PER_MM3, 2),
+                    "centre": _centre_xyz(mask),
+                }
+            )
+    for name, array in outcome_masks.items():
+        _save(array, directory / f"{name}.nii.gz")
     voxel_ml = MODEL_MM**3 * ML_PER_MM3
     return {
         "case_id": case.case_id,
@@ -69,10 +139,13 @@ def export_case(
         ),
         "operating_fp_per_scan": OPERATING_FP_PER_SCAN,
         "score_threshold": round(score_threshold, 3),
+        "lost_clots": len(case.lost_clots),
+        "clots": clots,
+        "false_alarms": alarms,
     }
 
 
-VESSEL_FILES = ("lung_arteries", "lung_veins")
+VESSEL_FILES = ("lung_arteries", "lung_veins", "lung_airways")
 
 
 def export_vessels(segmentation_dir: Path, directory: Path) -> bool:

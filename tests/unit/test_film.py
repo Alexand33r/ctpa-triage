@@ -1,0 +1,250 @@
+# ruff: noqa: PT018
+import json
+from pathlib import Path
+from typing import Any
+
+import nibabel as nib
+import numpy as np
+import pytest
+from typer.testing import CliRunner
+
+from ctpa_triage import cli as cli_module
+from ctpa_triage.cli import app
+from ctpa_triage.clot.froc import CaseResult
+from ctpa_triage.clot.headline import (
+    ClotOutcome,
+    Headline,
+    compute,
+    load_results,
+    select_cases,
+)
+from ctpa_triage.demo import film
+from ctpa_triage.demo.film import (
+    SAFE,
+    Canvas,
+    FilmError,
+    blank,
+    ease,
+    encode,
+    storyboard,
+)
+from ctpa_triage.demo.palette import BY_KEY
+from ctpa_triage.demo.scene3d import Camera, Look, Stage, load_scene, mask_mesh, silhouette
+
+nifti: Any = nib.Nifti1Image
+
+
+def blob(shape: tuple[int, int, int], lo: tuple[int, ...], hi: tuple[int, ...], value: int = 1):  # type: ignore[no-untyped-def]
+    data = np.zeros(shape, np.uint8)
+    data[lo[0] : hi[0], lo[1] : hi[1], lo[2] : hi[2]] = value
+    return data
+
+
+def write_export(root: Path) -> tuple[Path, dict[str, Any]]:
+    directory = root / "009"
+    directory.mkdir(parents=True)
+    shape = (40, 40, 40)
+    layers = {
+        "lungs": blob(shape, (4, 4, 4), (18, 36, 36)) + blob(shape, (22, 4, 4), (36, 36, 36)),
+        "lung_airways": blob(shape, (19, 18, 4), (21, 22, 36)),
+        "lung_arteries": blob(shape, (8, 18, 8), (32, 24, 14)),
+        "lung_veins": blob(shape, (8, 18, 24), (32, 24, 30)),
+        "ct": blob(shape, (0, 0, 0), (40, 40, 40), 120),
+        "clots": blob(shape, (10, 19, 9), (14, 23, 13), 1)
+        + blob(shape, (26, 19, 9), (30, 23, 13), 2),
+        "model_regions": blob(shape, (10, 19, 9), (14, 23, 13), 1)
+        + blob(shape, (20, 6, 26), (24, 10, 30), 2),
+    }
+    for name, data in layers.items():
+        nib.save(nifti(data, np.diag([1.5, 1.5, 1.5, 1.0])), directory / f"{name}.nii.gz")
+    findings = {
+        "case_id": "009",
+        "clots": [
+            {
+                "id": 1,
+                "outcome": "found",
+                "volume_ml": 0.2,
+                "central": True,
+                "centre": [12, 21, 11],
+            },
+            {
+                "id": 2,
+                "outcome": "missed",
+                "volume_ml": 0.1,
+                "central": False,
+                "centre": [28, 21, 11],
+            },
+        ],
+        "false_alarms": [{"id": 2, "volume_ml": 0.3, "centre": [22, 8, 28]}],
+    }
+    return directory, findings
+
+
+def small_head() -> Headline:
+    clots = [ClotOutcome("009", 50.0 * (i + 1), i % 2 == 0, i % 3 != 0) for i in range(9)]
+    return Headline(clots, 3, 3, 150.0, 350.0, [np.linspace(0, 1, 81)] * 5)
+
+
+def test_scene_stage_and_shots(tmp_path: Path) -> None:
+    directory, findings = write_export(tmp_path)
+    scene = load_scene(directory, findings)
+    assert len(scene.clots) == 2 and len(scene.alarms) == 1
+    assert scene.radius > 0 and len(scene.focal) == 3
+    assert mask_mesh(np.zeros((4, 4, 4), np.float32)) is None
+    assert mask_mesh(np.ones((1, 1, 1), np.float32), smooth=False) is not None
+    stage = Stage(scene, (film.WIDTH, film.HEIGHT))
+    try:
+        stage.apply({"arteries": Look(0.5), "clot1": Look(1.0, "wire", 1.0)}, {"clot1": (1, 2, 3)})
+        stage.set_camera(Camera(200, 6, scene.radius * 3.4, scene.focal))
+        image = stage.render()
+        assert image.shape == (film.HEIGHT, film.WIDTH, 3)
+        assert silhouette(image).any()
+        pixels = stage.project(np.array([scene.centre]))
+        assert 0 < pixels[0, 0] < film.WIDTH
+        counts = {
+            "hook": len(list(film.hook(scene, 0.1))),
+            "why": len(list(film.why(0.1))),
+        }
+        assert counts == {"hook": 3, "why": 3}
+        frames = list(storyboard(stage, small_head(), "credit", scale=0.012))
+        assert all(f.shape == (film.HEIGHT, film.WIDTH, 3) for f in frames)
+        assert len(frames) > 10
+    finally:
+        stage.close()
+
+
+def test_layout_rules_and_helpers() -> None:
+    assert ease(-1) == 0 and ease(2) == 1 and ease(0.5) == 0.5
+    outside = Canvas(blank())
+    outside.text((0, 100), "x", 30)
+    with pytest.raises(FilmError, match="safe area"):
+        outside.check()
+    low = Canvas(blank())
+    low.text((SAFE, film.HEIGHT - 10), "x", 30)
+    with pytest.raises(FilmError, match="safe area"):
+        low.check()
+    crowded = Canvas(blank())
+    crowded.text((SAFE, 100), " ".join(["word"] * 60), 20, width=1700)
+    with pytest.raises(FilmError, match="too many words"):
+        crowded.check()
+    model = np.ones((film.HEIGHT, film.WIDTH), bool)
+    covered = Canvas(blank(), model)
+    covered.text((SAFE, 100), "hello", 30)
+    with pytest.raises(FilmError, match="covers the 3D model"):
+        covered.check()
+    clean = Canvas(blank(), np.zeros((film.HEIGHT, film.WIDTH), bool))
+    clean.label(
+        "left",
+        300,
+        "Lung arteries",
+        "carry blood to the lungs",
+        BY_KEY["arteries"].color,
+        (900, 500),
+    )
+    clean.label("right", 300, "Airways", "carry air", BY_KEY["airways"].color, (900, 500))
+    clean.legend([BY_KEY["found"], BY_KEY["missed"]])
+    assert clean.done().shape == (film.HEIGHT, film.WIDTH, 3)
+
+
+class FakeStdin:
+    def __init__(self) -> None:
+        self.size = 0
+        self.closed = False
+
+    def write(self, data: bytes) -> None:
+        self.size += len(data)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakeProcess:
+    def __init__(self, code: int = 0) -> None:
+        self.stdin = FakeStdin()
+        self.code = code
+
+    def wait(self) -> int:
+        return self.code
+
+
+def test_encode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    process = FakeProcess()
+    seen: list[list[str]] = []
+
+    def popen(command: list[str], **_: object) -> FakeProcess:
+        seen.append(command)
+        return process
+
+    monkeypatch.setattr("subprocess.Popen", popen)
+    frames = iter([blank(), blank()])
+    assert encode(frames, tmp_path / "o" / "v.mp4", audio=tmp_path / "m.mp3") == 2
+    assert "-shortest" in seen[0] and process.stdin.closed
+    assert process.stdin.size == 2 * film.WIDTH * film.HEIGHT * 3
+    monkeypatch.setattr("subprocess.Popen", lambda *_a, **_k: FakeProcess(2))
+    with pytest.raises(FilmError, match="code 2"):
+        encode(iter([blank()]), tmp_path / "v.mp4")
+
+    def refuse(*_a: object, **_k: object) -> None:
+        raise FileNotFoundError
+
+    monkeypatch.setattr("subprocess.Popen", refuse)
+    with pytest.raises(FilmError, match="cannot start ffmpeg"):
+        encode(iter([blank()]), tmp_path / "v.mp4")
+
+
+def result(case_id: str, score: float | None, volume: float, fps: list[float]) -> CaseResult:
+    return CaseResult(case_id, [1], [score], [volume], [volume > 100], fps, [])
+
+
+def make_results() -> tuple[list[CaseResult], dict[str, int]]:
+    cases = [
+        result(f"c{i:02d}", 0.9 if i % 2 else None, 50.0 * (i + 1), [0.6] if i % 3 == 0 else [])
+        for i in range(20)
+    ]
+    return cases, {c.case_id: i % 5 for i, c in enumerate(cases)}
+
+
+def test_headline_numbers_groups_and_selection(tmp_path: Path) -> None:
+    cases, folds = make_results()
+    head = compute(cases, folds)
+    assert len(head.clots) == 20 and head.found == 10
+    assert head.fp_per_scan == head.false_alarms / 20
+    totals = sum(head.group(g)[1] for g in ("small", "medium", "large"))
+    assert totals == 20
+    assert sum(head.group(g)[1] for g in ("central", "peripheral")) == 20
+    assert len(head.froc) == 5
+    multi = [
+        CaseResult(
+            f"m{i}", [1, 2, 3], [0.9, None, 0.9 if i % 2 else None], [10.0] * 3, [True] * 3, [], []
+        )
+        for i in range(8)
+    ]
+    chosen = select_cases(compute(multi, {c.case_id: i % 5 for i, c in enumerate(multi)}))
+    assert len(chosen) == 3 and len(set(chosen)) == 3
+    for fold in range(5):
+        path = tmp_path / "model" / f"fold{fold}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"cases": [c.__dict__ for c in cases[fold::5]]}))
+    assert len(load_results(tmp_path)) == 20
+
+
+def test_cli_film(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CTPA_ARCHIVE_URL", "https://archive.invalid/x.zip")
+    monkeypatch.setenv("CTPA_DATA_DIR", str(tmp_path / "data"))
+    runner = CliRunner()
+    cases, folds = make_results()
+    monkeypatch.setattr(cli_module, "load_results", lambda *_a: cases)
+    monkeypatch.setattr(cli_module, "read_folds", lambda *_a: folds)
+    source = tmp_path / "3d"
+    source.mkdir()
+    (source / "findings.json").write_text(json.dumps([{"case_id": "c01"}]))
+    monkeypatch.setattr(cli_module, "load_scene", lambda *_a: object())
+    monkeypatch.setattr(cli_module, "Stage", lambda *_a: object())
+    monkeypatch.setattr(cli_module, "storyboard", lambda *_a: iter(()))
+    monkeypatch.setattr(cli_module, "encode", lambda *_a: 90)
+    done = runner.invoke(app, ["demo", "film", "--case", "c01", "--source", str(source)])
+    assert "wrote clot-film.mp4: 3 s" in done.output
+    picked = runner.invoke(app, ["demo", "film", "--source", str(source)])
+    assert picked.exit_code == 1
+    assert runner.invoke(app, ["demo", "film", "--case", "BAD!"]).exit_code == 1

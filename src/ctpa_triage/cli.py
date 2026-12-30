@@ -16,8 +16,9 @@ from pydantic import ValidationError
 from ctpa_triage import __version__
 from ctpa_triage.clot.anatomy import build_report as build_anatomy_report
 from ctpa_triage.clot.anatomy import run_comparison
-from ctpa_triage.clot.data import ClotDataError, mask_filename
+from ctpa_triage.clot.data import ClotDataError, mask_filename, read_folds
 from ctpa_triage.clot.export import OPERATING_FP_PER_SCAN, export_cases
+from ctpa_triage.clot.headline import compute, load_results, select_cases
 from ctpa_triage.clot.run import (
     METHODS,
     Derived,
@@ -29,11 +30,12 @@ from ctpa_triage.clot.run import (
 )
 from ctpa_triage.clot.train import TrainConfig
 from ctpa_triage.clot.vessels import VesselError, segment_all
+from ctpa_triage.demo.film import FilmError, encode, storyboard
 from ctpa_triage.demo.nrrd import NrrdError, read_labels, read_nrrd
 from ctpa_triage.demo.page import StudyEntry, build_page
+from ctpa_triage.demo.scene3d import Stage, load_scene
 from ctpa_triage.demo.stages import render_stages, save_stages
 from ctpa_triage.demo.video import VideoError, render_video
-from ctpa_triage.demo.video3d import render_clot_video
 from ctpa_triage.eval.features import load_encoder, pick_device
 from ctpa_triage.eval.report import render_results
 from ctpa_triage.eval.run import EvalError, create_split, embed_all, run_test
@@ -584,28 +586,38 @@ def demo_video_command(
     typer.echo(f"wrote {target.name}: {seconds:.0f} s")
 
 
-@demo_app.command("video3d")
-def demo_video3d_command(
+@demo_app.command("film")
+def demo_film_command(
     case: Annotated[
-        list[str] | None,
-        typer.Option(help="Exported scan to include. Repeatable. Default: 001 005."),
-    ] = None,
+        str, typer.Option(help="Exported scan to follow. Default: the rule's pick.")
+    ] = "",
     source: Annotated[Path, typer.Option(help="Directory written by `clot export`.")] = DEMO_DIR
     / "3d",
     out: Annotated[
         Path | None,
-        typer.Option(help="Output mp4. Default: <data_dir>/cadpe/demo/clot-localization.mp4."),
+        typer.Option(help="Output mp4. Default: <data_dir>/cadpe/demo/clot-film.mp4."),
     ] = None,
 ) -> None:
-    """Render the rotating 3D video of vessels, radiologist clots and model clots."""
-    cases = case or ["001", "005"]
-    _check_cases(cases)
-    target = out or _settings().data_dir / "cadpe" / "demo" / "clot-localization.mp4"
+    """Render the 1080p explainer film of one exported scan (kept under the data directory)."""
+    derived = Derived(_settings().data_dir)
+    results = load_results(derived.root / "results")
+    head = compute(results, read_folds(derived.folds))
+    case_id = case or select_cases(head)[0]
+    _check_cases([case_id])
+    target = out or derived.root.parent / "demo" / "clot-film.mp4"
     try:
-        seconds = render_clot_video(source, cases, target)
-    except (VideoError, OSError) as error:
-        raise _fail(str(error)) from None
-    typer.echo(f"wrote {target.name}: {seconds:.0f} s")
+        findings = {f["case_id"]: f for f in json.loads((source / "findings.json").read_text())}
+        stage = Stage(load_scene(source / case_id, findings[case_id]), (1920, 1080))
+        frames = encode(storyboard(stage, head, FILM_CREDIT), target)
+    except (FilmError, KeyError, OSError) as error:
+        raise _fail(f"cannot render the film ({type(error).__name__}: {error})") from None
+    typer.echo(f"wrote {target.name}: {frames / 30:.0f} s")
+
+
+FILM_CREDIT = (
+    "Scans: CAD-PE (CC BY 4.0). Vessels: TotalSegmentator (Apache-2.0). Built with Python, "
+    "PyTorch, MONAI, PyVista, scikit-learn, Zarr and Parquet."
+)
 
 
 def _echo_line(line: str) -> None:
