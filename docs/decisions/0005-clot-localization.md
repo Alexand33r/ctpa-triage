@@ -73,3 +73,20 @@ clots, one label per clot instance (each label is a single 26-connected componen
 - The model is trained on few scans (about 55 per fold). A modest number is expected.
 - CAD-PE and RSPECT are separate: nothing trained on CAD-PE is evaluated on RSPECT, and the
   RSPECT triage result is shown only as a chart.
+
+## Addendum 2026-12-30: demo operating point, vessel tree and the nnU-Net comparison
+
+- Operating point. The demo shows the model at 1 false positive per scan. For each shown scan
+  the score threshold is the one that gives 1 false positive per scan on the pooled results of
+  the other four folds, so the scan's own fold plays no part in choosing it. Candidates below it
+  are not drawn and not counted in the findings.
+- Vessel tree. The demo adds pulmonary arteries and veins from TotalSegmentator's `lung_vessels`
+  task, an openly available task (repository license Apache-2.0 checked on GitHub, weights
+  CC BY 4.0 on Zenodo record 7064718). It runs from a separate environment on the 1.5 mm crops
+  and is used for display only: the clot model never sees it.
+- nnU-Net comparison: not run. The default nnU-Net v2 `3d_fullres` plan for these scans (patch
+  112 x 160 x 128, batch 2, 32 to 320 channels) was benchmarked on Apple MPS at about 9.5 s per
+  training iteration, forward and backward. Even 2,500 iterations per fold on five folds would
+  take about 33 hours, and the default 250-epoch trainer 25 times that. A shrunken network would
+  no longer be nnU-Net. The comparison needs a CUDA machine and is left open; the U-Net result
+  stands alone. Small and peripheral clots remain the weak spot (0.28 and 0.34).

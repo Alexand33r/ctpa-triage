@@ -65,9 +65,11 @@ tables with the failure breakdown by mask status, slice thickness and kernel are
 
 [The live demo](https://alexand33r.github.io/ctpa-triage/demo/) walks three openly licensed CAD-PE studies through
 every preprocessing stage (raw slice, value clip, lung mask, body fill, crop, final image) and
-shows the aggregate results as charts. It contains no RSPECT image and no model prediction. The
-source is `docs/demo/index.html`. Rebuild it with
-`ctpa-triage demo build`; `ctpa-triage demo video` renders a walkthrough mp4 under the data
+shows the aggregate results as charts. It leads with a 3D viewer of three held-out CAD-PE scans:
+pulmonary vessel tree (TotalSegmentator), radiologist clots and model clots at 1 false positive
+per scan. It contains no RSPECT image and no RSPECT prediction. The source is
+`docs/demo/index.html`. Rebuild it with `ctpa-triage clot export` and `ctpa-triage demo build`;
+`ctpa-triage demo video` and `ctpa-triage demo video3d` render walkthrough mp4s under the data
 directory. Demo images: CAD-PE, CC BY, DOI 10.21227/9bw7-6823.
 
 ## Key decisions
@@ -103,7 +105,7 @@ runbook is in [docs/ingestion.md](docs/ingestion.md) and the data facts are in
 
 ## Status
 
-Ingestion and the embedding baseline are done. Next candidates: a stronger encoder or a 3D model,
+Ingestion, the embedding baseline, clot localization with a 3D demo and videos are done. The nnU-Net comparison needs a CUDA machine (ADR 0005 addendum). Next candidates: a stronger encoder or a 3D model,
 abstention on indeterminate studies, and external validation.
 
 ## Acknowledgements
