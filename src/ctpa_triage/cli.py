@@ -18,7 +18,7 @@ from ctpa_triage.clot.anatomy import build_report as build_anatomy_report
 from ctpa_triage.clot.anatomy import run_comparison
 from ctpa_triage.clot.data import ClotDataError, mask_filename, read_folds
 from ctpa_triage.clot.export import OPERATING_FP_PER_SCAN, export_cases
-from ctpa_triage.clot.headline import compute, load_results, select_cases
+from ctpa_triage.clot.headline import OPERATING_FP, compute, load_results, select_cases
 from ctpa_triage.clot.run import (
     METHODS,
     Derived,
@@ -27,10 +27,11 @@ from ctpa_triage.clot.run import (
     operating_threshold,
     prepare_all,
     train_one,
+    validation_thresholds,
 )
 from ctpa_triage.clot.train import TrainConfig
 from ctpa_triage.clot.vessels import VesselError, segment_all
-from ctpa_triage.demo.film import FilmError, encode, storyboard
+from ctpa_triage.demo.film import FilmError, encode, shots, srt, storyboard
 from ctpa_triage.demo.nrrd import NrrdError, read_labels, read_nrrd
 from ctpa_triage.demo.page import StudyEntry, build_page
 from ctpa_triage.demo.scene3d import Stage, load_scene
@@ -600,15 +601,19 @@ def demo_film_command(
 ) -> None:
     """Render the 1080p explainer film of one exported scan (kept under the data directory)."""
     derived = Derived(_settings().data_dir)
-    results = load_results(derived.root / "results")
-    head = compute(results, read_folds(derived.folds))
+    results = load_results(derived.results)
+    head = compute(results, read_folds(derived.folds), validation_thresholds(derived, OPERATING_FP))
     case_id = case or select_cases(head)[0]
     _check_cases([case_id])
     target = out or derived.root.parent / "demo" / "clot-film.mp4"
     try:
         findings = {f["case_id"]: f for f in json.loads((source / "findings.json").read_text())}
         stage = Stage(load_scene(source / case_id, findings[case_id]), (1920, 1080))
-        frames = encode(storyboard(stage, head, FILM_CREDIT), target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        captions: list[tuple[float, float, str]] = []
+        shot_list = shots(stage, head, FILM_CREDIT)
+        frames = encode(storyboard(shot_list, captions=captions), target)
+        target.with_suffix(".srt").write_text(srt(captions))
     except (FilmError, KeyError, OSError) as error:
         raise _fail(f"cannot render the film ({type(error).__name__}: {error})") from None
     typer.echo(f"wrote {target.name}: {frames / 30:.0f} s")
@@ -691,15 +696,20 @@ def clot_train_command(
 def clot_evaluate_command(
     method: Annotated[str, typer.Option(help="model or rule.")],
     fold: Annotated[list[int] | None, typer.Option(help="Fold to score. Repeatable.")] = None,
+    split: Annotated[
+        str, typer.Option(help="test, or val for the model's own validation scans.")
+    ] = "test",
 ) -> None:
-    """Score the test scans of the given folds (default all five) and store the results."""
+    """Score the test (or validation) scans of the given folds (default all five)."""
+    if split not in ("test", "val"):
+        raise _fail("--split must be test or val.")
     if method not in METHODS:
         raise _fail(f"--method must be one of {', '.join(METHODS)}.")
     settings = _settings()
     derived = Derived(settings.data_dir)
     try:
         for index in fold or list(range(5)):
-            payload = evaluate_fold(derived, index, method, TrainConfig(), pick_device())
+            payload = evaluate_fold(derived, index, method, TrainConfig(), pick_device(), split)
             summary = payload["summary"]
             typer.echo(
                 f"fold {index}: sensitivity at 2 FP {summary['sensitivity_at_2_fp']:.2f}, "

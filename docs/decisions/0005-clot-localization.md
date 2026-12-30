@@ -126,3 +126,45 @@ difference, its mean and the number of folds that improve. Secondary: sensitivit
 Dice, and the small and peripheral subgroups. The filter is kept only if the mean paired
 difference in the primary metric is positive. If it is not, the result is reported anyway in one
 paragraph and the demo keeps the unfiltered model. No other tuning is allowed.
+
+## Addendum 2026-12-30 (second review): broken output layer, honest operating point, v2
+
+Defect. `UNet(out_channels=1, num_res_units=2)` from MONAI ends in a transposed convolution
+(32 to 1 channel), an instance norm over that single channel, a PReLU and a 1-to-1 residual
+convolution. Loading `fold0/best.pt` and `fold3/best.pt` shows a negative PReLU slope (-0.47,
+-0.48) and 27 of 27 negative final-convolution weights. The output therefore has a ceiling near
+the final bias: for a uniform input the maximum probability is 0.52 (fold 0) and 0.53 (fold 3).
+This matches the v1 results: no clot in any fold scores above 0.54, and hits and false alarms
+lie together around 0.50 to 0.53. The model could not express confidence, ranking was poor and
+the operating point moved a lot between folds.
+
+What was already seen. The v1 test results (sensitivity 0.52, 0.56, 0.62 at 1, 2, 4 false
+positives per scan) were looked at before this fix. The retraining is a bug fix, not a blind
+experiment, and v1 is kept (weights, predictions, results) as the record. v2 is reported next to
+it, whatever it shows.
+
+Fix, one change only. `ClotNet`: the same MONAI U-Net (channels 16 to 256, two residual units,
+same patch, folds, loss, seed 42, schedule) with `out_channels` = 16 instead of 1, followed by a
+plain 1x1x1 convolution to one logit with no norm and no activation. The bias starts at the
+log-odds of 0.01 (clot voxels are rare). A regression test fits one synthetic patch and requires
+a probability above 0.95 inside and below 0.05 outside; the v1 head cannot do it.
+
+Training protocol. One fold is trained first and checked on its own validation scans: scores
+must now spread over the range 0 to 1. Then all five. A longer schedule is allowed only if the
+validation curve is still rising at the last epoch; this is decided on validation, with one rule
+for all folds.
+
+Operating point, corrected. In v1 the headline took each fold's threshold from the pooled
+results of the other four test folds, which mixes five models with five score scales. For model
+k, the threshold now comes from model k's own validation scans (fold k+1, which never updates
+its weights and is not its test fold): the lowest score with at most 1 false positive per scan
+there. The page and film quote the whole-number clots found and the false alarms per scan
+actually observed on the test folds at that threshold. The FROC curve is shown as a curve,
+labelled as such. Honest numbers replace 0.52 (which set each fold's threshold on its own test
+fold; with thresholds from other folds v1 finds 95 of 317 clots at 1.08 false alarms per scan,
+and 61 of 106 large clots).
+
+Anatomy filter, amended before any result exists. It runs on v2 only, never on v1. For test
+fold k the setting (M, w) and the score threshold are chosen on model k's own validation scans
+(same 18 settings, same selection and tie rules), not on the other four folds. Everything else
+in the protocol above stands.

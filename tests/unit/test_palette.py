@@ -29,7 +29,7 @@ def test_clots_stand_out_from_the_muted_anatomy(vision: str) -> None:
 
 def test_arteries_and_veins_differ_and_helpers_work() -> None:
     assert distance(BY_KEY["arteries"].color, BY_KEY["veins"].color) > 20
-    assert hex_color((40, 220, 160)) == "#28dca0"
+    assert hex_color((60, 240, 170)) == "#3cf0aa"
     assert simulate((255, 255, 255), "normal")[0] == pytest.approx(100, abs=0.5)
     assert len({layer.key for layer in ALL_LAYERS}) == len(ALL_LAYERS)
     assert len({layer.cue for layer in OUTCOMES}) == 3

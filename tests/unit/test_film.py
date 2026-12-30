@@ -26,7 +26,6 @@ from ctpa_triage.demo.film import (
     blank,
     ease,
     encode,
-    storyboard,
 )
 from ctpa_triage.demo.palette import BY_KEY
 from ctpa_triage.demo.scene3d import Camera, Look, Stage, load_scene, mask_mesh, silhouette
@@ -85,30 +84,94 @@ def small_head() -> Headline:
     return Headline(clots, 3, 3, 150.0, 350.0, [np.linspace(0, 1, 81)] * 5)
 
 
-def test_scene_stage_and_shots(tmp_path: Path) -> None:
+def test_scene_stage_and_colours(tmp_path: Path) -> None:
     directory, findings = write_export(tmp_path)
     scene = load_scene(directory, findings)
     assert len(scene.clots) == 2 and len(scene.alarms) == 1
     assert scene.radius > 0 and len(scene.focal) == 3
+    assert set(np.unique(scene.marks)) == {0, 1, 2, 3}
     assert mask_mesh(np.zeros((4, 4, 4), np.float32)) is None
     assert mask_mesh(np.ones((1, 1, 1), np.float32), smooth=False) is not None
     stage = Stage(scene, (film.WIDTH, film.HEIGHT))
     try:
-        stage.apply({"arteries": Look(0.5), "clot1": Look(1.0, "wire", 1.0)}, {"clot1": (1, 2, 3)})
+        white = {"clot1": (255, 255, 255)}
+        stage.apply({"arteries": Look(0.5), "clot1": Look(1.0, "wire", 1.0)}, white)
+        assert stage.actors["clot1"].GetProperty().GetColor() == (1.0, 1.0, 1.0)
+        stage.apply({"clot1": Look(1.0)})  # R4.1: the outcome colour comes back
+        found = tuple(c / 255 for c in BY_KEY["found"].color)
+        assert stage.actors["clot1"].GetProperty().GetColor() == pytest.approx(found)
+        stage.set_plane(30.0)
+        stage.set_plane(None)
         stage.set_camera(Camera(200, 6, scene.radius * 3.4, scene.focal))
+        assert stage.occlusion
         image = stage.render()
         assert image.shape == (film.HEIGHT, film.WIDTH, 3)
         assert silhouette(image).any()
         pixels = stage.project(np.array([scene.centre]))
         assert 0 < pixels[0, 0] < film.WIDTH
-        counts = {
-            "hook": len(list(film.hook(scene, 0.1))),
-            "why": len(list(film.why(0.1))),
+        stage.set_camera(Camera(200, 6, scene.radius * 0.5, scene.focal))
+        assert not stage.occlusion
+        point, pixel = stage.surface_point("arteries", (0.0, 500.0))
+        assert point.shape == (3,) and len(pixel) == 2
+        stage.set_camera(Camera(200, 6, scene.radius * 3.4, scene.focal))
+        assert stage.occlusion
+    finally:
+        stage.close()
+
+
+def test_ct_slice_has_the_spine_at_the_bottom(tmp_path: Path) -> None:
+    directory, findings = write_export(tmp_path)
+    scene = load_scene(directory, findings)
+    scene.ct[:] = 0
+    scene.ct[:, 35:38, :] = 255  # large y is posterior (spine side)
+    rows = film.ct_slice(scene, 5)
+    assert rows[30:, :].mean() > rows[:10, :].mean()
+    assert film.slice_with_ring(scene, scene.clots[0], 200, (1, 2, 3)).size == (200, 200)
+
+
+def test_every_shot_renders_at_key_moments(tmp_path: Path) -> None:
+    directory, findings = write_export(tmp_path)
+    scene = load_scene(directory, findings)
+    stage = Stage(scene, (film.WIDTH, film.HEIGHT))
+    try:
+        listed = film.shots(stage, small_head(), "credit")
+        assert [s.name for s in listed] == [
+            "hook",
+            "why",
+            "anatomy",
+            "marks",
+            "answer",
+            "miss",
+            "how_it_works",
+            "results",
+            "end",
+        ]
+        moments = {
+            "hook": (0.0, 1.0),
+            "why": (0.5,),
+            "anatomy": (0.05, 0.3, 0.55, 0.9),
+            "marks": (0.1, 0.9),
+            "answer": (0.1, 0.4, 0.7, 0.95),
+            "miss": (0.1, 0.9),
+            "how_it_works": tuple((k + 0.5) / 6 for k in range(6)),
+            "results": (0.1, 0.9),
+            "end": (0.5,),
         }
-        assert counts == {"hook": 3, "why": 3}
-        frames = list(storyboard(stage, small_head(), "credit", scale=0.012))
-        assert all(f.shape == (film.HEIGHT, film.WIDTH, 3) for f in frames)
-        assert len(frames) > 10
+        for shot in listed:
+            for t in moments[shot.name]:
+                frame = shot.render(t)
+                assert frame.shape == (film.HEIGHT, film.WIDTH, 3), (shot.name, t)
+        captions: list[tuple[float, float, str]] = []
+        frames = list(film.storyboard(listed[:2], scale=0.02, captions=captions))
+        assert len(frames) == 9 and captions
+        assert film.srt(captions).startswith("1\n00:00:00,")
+        assert film.middle([]) is None
+        with pytest.raises(FilmError, match="too many clots"):
+            film.results(
+                Headline(
+                    [ClotOutcome("x", 1.0, True, True)] * 200, 1, 1, 10.0, 20.0, [np.zeros(81)] * 5
+                )
+            ).render(0.9)
     finally:
         stage.close()
 
@@ -134,15 +197,10 @@ def test_layout_rules_and_helpers() -> None:
         covered.check()
     clean = Canvas(blank(), np.zeros((film.HEIGHT, film.WIDTH), bool))
     clean.label(
-        "left",
-        300,
-        "Lung arteries",
-        "carry blood to the lungs",
-        BY_KEY["arteries"].color,
-        (900, 500),
+        300, "Lung arteries", "carry blood to the lungs", BY_KEY["arteries"].color, (900, 500)
     )
-    clean.label("right", 300, "Airways", "carry air", BY_KEY["airways"].color, (900, 500))
-    clean.legend([BY_KEY["found"], BY_KEY["missed"]])
+    clean.legend([BY_KEY["found"], BY_KEY["missed"], BY_KEY["false_alarm"]])
+    clean.counters(150, [("found", 1), ("missed", 2), ("false_alarm", 0)])
     assert clean.done().shape == (film.HEIGHT, film.WIDTH, 3)
 
 
@@ -206,7 +264,7 @@ def make_results() -> tuple[list[CaseResult], dict[str, int]]:
 
 def test_headline_numbers_groups_and_selection(tmp_path: Path) -> None:
     cases, folds = make_results()
-    head = compute(cases, folds)
+    head = compute(cases, folds, dict.fromkeys(range(5), 0.5))
     assert len(head.clots) == 20 and head.found == 10
     assert head.fp_per_scan == head.false_alarms / 20
     totals = sum(head.group(g)[1] for g in ("small", "medium", "large"))
@@ -219,7 +277,11 @@ def test_headline_numbers_groups_and_selection(tmp_path: Path) -> None:
         )
         for i in range(8)
     ]
-    chosen = select_cases(compute(multi, {c.case_id: i % 5 for i, c in enumerate(multi)}))
+    chosen = select_cases(
+        compute(
+            multi, {c.case_id: i % 5 for i, c in enumerate(multi)}, dict.fromkeys(range(5), 0.5)
+        )
+    )
     assert len(chosen) == 3 and len(set(chosen)) == 3
     for fold in range(5):
         path = tmp_path / "model" / f"fold{fold}.json"
@@ -236,12 +298,16 @@ def test_cli_film(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cases, folds = make_results()
     monkeypatch.setattr(cli_module, "load_results", lambda *_a: cases)
     monkeypatch.setattr(cli_module, "read_folds", lambda *_a: folds)
+    monkeypatch.setattr(
+        cli_module, "validation_thresholds", lambda *_a: dict.fromkeys(range(5), 0.5)
+    )
     source = tmp_path / "3d"
     source.mkdir()
     (source / "findings.json").write_text(json.dumps([{"case_id": "c01"}]))
     monkeypatch.setattr(cli_module, "load_scene", lambda *_a: object())
     monkeypatch.setattr(cli_module, "Stage", lambda *_a: object())
-    monkeypatch.setattr(cli_module, "storyboard", lambda *_a: iter(()))
+    monkeypatch.setattr(cli_module, "shots", lambda *_a: [])
+    monkeypatch.setattr(cli_module, "storyboard", lambda *_a, **_k: iter(()))
     monkeypatch.setattr(cli_module, "encode", lambda *_a: 90)
     done = runner.invoke(app, ["demo", "film", "--case", "c01", "--source", str(source)])
     assert "wrote clot-film.mp4: 3 s" in done.output

@@ -1,8 +1,9 @@
 """Whole-number results for the page and the video, computed from the result files.
 
 Every number shown to the public comes from here: per marked clot found or missed at the
-operating point (1 false positive per scan, threshold set on the other four folds), the false
-alarm rate that goes with it, and the sensitivity against false alarms for every fold.
+operating point (the threshold of each fold's model comes from that model's own validation
+scans), the false alarms actually observed at it, and the sensitivity against false alarms for
+every fold.
 """
 
 import json
@@ -13,7 +14,7 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
-from ctpa_triage.clot.froc import CaseResult, froc_curve, threshold_at
+from ctpa_triage.clot.froc import CaseResult, froc_curve
 
 OPERATING_FP = 1.0
 FOLD_COUNT = 5
@@ -51,6 +52,12 @@ class Headline:
         """False alarms per scan at the operating point."""
         return self.false_alarms / self.scans
 
+    def group_of(self, clot: ClotOutcome) -> str:
+        """Size group of one clot: small, medium or large."""
+        if clot.volume_mm3 < self.small_below_mm3:
+            return "small"
+        return "large" if clot.volume_mm3 > self.large_above_mm3 else "medium"
+
     def group(self, name: str) -> tuple[int, int]:
         """Return (found, total) for a size group or ``central`` / ``peripheral``."""
         tests: dict[str, Callable[[ClotOutcome], bool]] = {
@@ -64,15 +71,16 @@ class Headline:
         return sum(c.found for c in chosen), len(chosen)
 
 
-def compute(results: list[CaseResult], folds: dict[str, int]) -> Headline:
-    """Pool the outcomes of all scans, each fold at the threshold chosen on the other four."""
+def compute(
+    results: list[CaseResult], folds: dict[str, int], thresholds: dict[int, float]
+) -> Headline:
+    """Pool the outcomes of all test scans, each fold at its model's own ``thresholds`` entry."""
     clots: list[ClotOutcome] = []
     false_alarms = 0
     curves = []
     for fold in range(FOLD_COUNT):
-        others = [r for r in results if folds[r.case_id] != fold]
         test = [r for r in results if folds[r.case_id] == fold]
-        threshold = threshold_at(others, OPERATING_FP)
+        threshold = thresholds[fold]
         for result in test:
             for score, volume, central in zip(
                 result.clot_scores, result.clot_volumes_mm3, result.clot_central, strict=True

@@ -43,20 +43,24 @@ METRICS = (
 class Derived:
     """Paths under ``<data_dir>/cadpe/derived``."""
 
-    def __init__(self, data_dir: Path) -> None:
+    def __init__(self, data_dir: Path, version: str = "v2") -> None:
         self.cadpe = data_dir / "cadpe"
         self.root = self.cadpe / "derived"
         self.prep = self.root / "prep-v1"
         self.folds = self.root / "folds.json"
-        self.pred = self.root / "pred"
+        suffix = "" if version == "v1" else f"-{version}"
+        self.models = self.root / f"models{suffix}"
+        self.results = self.root / f"results{suffix}"
+        self.pred = self.root / f"pred{suffix}"
 
     def model_dir(self, fold: int) -> Path:
         """Checkpoints of one fold."""
-        return self.root / "models" / f"fold{fold}"
+        return self.models / f"fold{fold}"
 
-    def result_path(self, method: str, fold: int) -> Path:
-        """Detection results of one method on one fold's test scans."""
-        return self.root / "results" / method / f"fold{fold}.json"
+    def result_path(self, method: str, fold: int, split: str = "test") -> Path:
+        """Detection results of one method on one fold's ``test`` or ``val`` scans."""
+        name = method if split == "test" else f"{method}-{split}"
+        return self.results / name / f"fold{fold}.json"
 
 
 def prepare_all(
@@ -120,25 +124,29 @@ def evaluate_fold(
     method: str,
     config: TrainConfig,
     device: torch.device,
+    split: str = "test",
 ) -> dict[str, Any]:
-    """Score one fold's test scans with ``model`` or ``rule`` and write the results.
+    """Score one fold's ``test`` or ``val`` scans with ``model`` or ``rule``; write the results.
 
-    The model's probability volumes are saved as float16 under ``pred/``.
+    The model's probability volumes are saved as float16 under ``pred/`` (validation scans
+    under ``pred/val/fold<k>/``, because every scan is a test scan of another fold's model).
     """
-    _, _, test = _split(derived, fold)
+    _, val, test = _split(derived, fold)
+    scans = test if split == "test" else val
+    pred_dir = derived.pred if split == "test" else derived.pred / "val" / f"fold{fold}"
     model = (
         load_model(derived.model_dir(fold) / "best.pt", config, device)
         if method == "model"
         else None
     )
     results: list[CaseResult] = []
-    for case_id in test:
+    for case_id in scans:
         prepared = load_prepared(derived.prep, case_id)
         if model is not None:
             probability = predict(model, prepared.image, device, config.patch, config.overlap)
-            derived.pred.mkdir(parents=True, exist_ok=True)
+            pred_dir.mkdir(parents=True, exist_ok=True)
             np.savez_compressed(
-                derived.pred / f"{case_id}.npz", probability=probability.astype(np.float16)
+                pred_dir / f"{case_id}.npz", probability=probability.astype(np.float16)
             )
             candidates = find_candidates(probability)
             operating = find_candidates(probability, OPERATING_THRESHOLD)
@@ -157,19 +165,20 @@ def evaluate_fold(
     payload = {
         "method": method,
         "fold": fold,
+        "split": split,
         "summary": summarize(results),
         "cases": [_result_json(result) for result in results],
     }
-    path = derived.result_path(method, fold)
+    path = derived.result_path(method, fold, split)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload))
     return payload
 
 
-def _load_results(derived: Derived, method: str) -> list[dict[str, Any]]:
+def _load_results(derived: Derived, method: str, split: str = "test") -> list[dict[str, Any]]:
     folds = []
     for fold in range(5):
-        path = derived.result_path(method, fold)
+        path = derived.result_path(method, fold, split)
         if path.is_file():
             folds.append(json.loads(path.read_text()))
     return folds
@@ -252,11 +261,21 @@ def build_report(derived: Derived) -> str:
     return "\n".join(lines) + "\n"
 
 
-def operating_threshold(derived: Derived, case_id: str, fp_per_scan: float) -> float:
-    """Score threshold for ``fp_per_scan`` false positives per scan, set without the scan's fold.
+def validation_thresholds(
+    derived: Derived, fp_per_scan: float, method: str = "model"
+) -> dict[int, float]:
+    """Score threshold of each fold's model, set on that model's own validation scans.
 
-    It is read off the pooled model results of every fold except the one holding the scan.
+    The validation fold of model k is fold k+1: it never updates the weights and is not the
+    test fold of model k. The threshold gives at most ``fp_per_scan`` false positives per scan
+    there.
     """
-    own = read_folds(derived.folds)[case_id]
-    others = [fold for fold in _load_results(derived, "model") if fold["fold"] != own]
-    return threshold_at(_cases(others), fp_per_scan)
+    return {
+        fold["fold"]: threshold_at(_cases([fold]), fp_per_scan)
+        for fold in _load_results(derived, method, "val")
+    }
+
+
+def operating_threshold(derived: Derived, case_id: str, fp_per_scan: float) -> float:
+    """Score threshold for the model that has ``case_id`` in its test fold (see above)."""
+    return validation_thresholds(derived, fp_per_scan)[read_folds(derived.folds)[case_id]]

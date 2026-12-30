@@ -377,8 +377,8 @@ def test_export_cases_and_viewer_page(tmp_path: Path, monkeypatch: pytest.Monkey
     )
 
 
-def test_operating_threshold_ignores_the_scans_own_fold(tmp_path: Path) -> None:
-    from ctpa_triage.clot.run import operating_threshold
+def test_operating_threshold_comes_from_the_models_own_validation_scans(tmp_path: Path) -> None:
+    from ctpa_triage.clot.run import operating_threshold, validation_thresholds
 
     derived = Derived(tmp_path)
     derived.folds.parent.mkdir(parents=True)
@@ -396,11 +396,32 @@ def test_operating_threshold_ignores_the_scans_own_fold(tmp_path: Path) -> None:
         }
 
     for fold, fp in ((0, 0.99), (1, 0.3)):
-        path = derived.result_path("model", fold)
+        path = derived.result_path("model", fold, "val")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"fold": fold, "cases": [case("x", fp)]}))
-    assert operating_threshold(derived, "a", 1) == pytest.approx(0.3)
-    assert operating_threshold(derived, "b", 1) == pytest.approx(0.9)
+    assert validation_thresholds(derived, 1) == pytest.approx({0: 0.9, 1: 0.3})
+    assert operating_threshold(derived, "a", 1) == pytest.approx(0.9)
+    assert operating_threshold(derived, "b", 1) == pytest.approx(0.3)
+
+
+def test_the_head_can_express_confidence() -> None:
+    """Regression (ADR 0005, second addendum): the v1 head could not exceed ~0.52."""
+    torch.manual_seed(0)
+    model = build_model(TINY)
+    x = torch.zeros(1, 1, 16, 16, 16)
+    x[..., 4:12, 4:12, 4:12] = 1.0
+    y = torch.zeros_like(x)
+    y[..., 4:12, 4:12, 4:12] = 1.0
+    optimiser = torch.optim.Adam(model.parameters(), lr=1e-2)
+    for _ in range(150):
+        optimiser.zero_grad()
+        loss = torch.nn.functional.binary_cross_entropy_with_logits(model(x), y)
+        backward: Any = loss.backward
+        backward()
+        optimiser.step()
+    probability = torch.sigmoid(model(x))
+    assert float(probability[y > 0].min()) > 0.95
+    assert float(probability[y == 0].max()) < 0.05
 
 
 def test_export_vessels_copies_masks_and_flags_missing(tmp_path: Path) -> None:

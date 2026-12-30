@@ -1,6 +1,7 @@
 """3D U-Net training, resume and sliding-window inference (ADR 0005, decision 3)."""
 
 import json
+import math
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
@@ -38,17 +39,42 @@ class TrainConfig:
     overlap: float = 0.5
 
 
+HEAD_PRIOR = 0.01
+
+
+class ClotNet(torch.nn.Module):
+    """MONAI 3D U-Net whose decoder output feeds a plain 1x1x1 convolution to one logit.
+
+    The decoder ends in a multi-channel feature map (with its own norm and activation). The
+    last layer is a bare linear map with no norm or activation, so the logit can take any value.
+    Its bias starts at the log-odds of the rare clot class (ADR 0005, addendum on the output
+    layer).
+    """
+
+    def __init__(self, config: TrainConfig) -> None:
+        super().__init__()
+        strides = (2,) * (len(config.channels) - 1)
+        self.backbone = UNet(
+            spatial_dims=3,
+            in_channels=1,
+            out_channels=config.channels[0],
+            channels=config.channels,
+            strides=strides,
+            num_res_units=2,
+        )
+        self.head = torch.nn.Conv3d(config.channels[0], 1, kernel_size=1)
+        torch.nn.init.constant_(
+            cast(torch.Tensor, self.head.bias), math.log(HEAD_PRIOR / (1.0 - HEAD_PRIOR))
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Return one logit per voxel."""
+        return cast(torch.Tensor, self.head(self.backbone(x)))
+
+
 def build_model(config: TrainConfig) -> torch.nn.Module:
-    """Return the MONAI 3D U-Net with one input channel and one output logit."""
-    strides = (2,) * (len(config.channels) - 1)
-    return UNet(
-        spatial_dims=3,
-        in_channels=1,
-        out_channels=1,
-        channels=config.channels,
-        strides=strides,
-        num_res_units=2,
-    )
+    """Return the clot network with one input channel and one output logit."""
+    return ClotNet(config)
 
 
 def normalise(image: NDArray[np.int16]) -> NDArray[np.float32]:

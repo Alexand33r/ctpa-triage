@@ -26,25 +26,25 @@ class Layer:
 
 LUNGS = Layer("lungs", (110, 118, 132), "Lungs", "the two lungs, drawn as a faint outline", "shell")
 AIRWAYS = Layer(
-    "airways", (84, 92, 106), "Airways", "the windpipe and its branches carry air", "shell"
+    "airways", (90, 100, 116), "Airways", "the windpipe and its branches carry air", "shell"
 )
 ARTERIES = Layer(
     "arteries",
-    (84, 114, 160),
+    (70, 116, 190),
     "Lung arteries",
     "carry blood from the heart to the lungs",
     "muted blue",
 )
 VEINS = Layer(
     "veins",
-    (132, 100, 142),
+    (160, 112, 170),
     "Lung veins",
     "carry blood back from the lungs to the heart",
     "muted mauve",
 )
 FOUND = Layer(
     "found",
-    (40, 220, 160),
+    (60, 240, 170),
     "Doctor marked it and the model found it",
     "a marked clot the model flagged",
     "solid",
@@ -58,7 +58,7 @@ MISSED = Layer(
 )
 FALSE_ALARM = Layer(
     "false_alarm",
-    (255, 242, 120),
+    (255, 235, 60),
     "False alarm",
     "the model flagged it, the doctor did not mark it",
     "hollow outline",

@@ -21,6 +21,7 @@ BACKGROUND: Rgb = (11, 16, 24)
 WINDOW_SHIFT = -0.3  # moves the model to the right so the left column stays free for text
 SMOOTH_SIGMA = 1.1
 TAUBIN_ITERATIONS = 40
+OCCLUSION_MIN_DISTANCE = 2.2  # in scene radii: closer cameras draw without ambient occlusion
 ANATOMY_FILES = {
     "lungs": "lungs",
     "airways": "lung_airways",
@@ -52,6 +53,8 @@ class Scene:
     centre: NDArray[np.float64]
     radius: float
     ct: NDArray[np.uint8]
+    marks: NDArray[np.uint8]
+    lungs: NDArray[np.bool_]
     findings: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -128,7 +131,26 @@ def load_scene(case_dir: Path, findings: dict[str, Any]) -> Scene:
     centre = bounds.mean(axis=1)
     radius = float(np.linalg.norm(bounds[:, 1] - bounds[:, 0]) / 2.0)
     ct = np.asarray(nib.Nifti1Image.from_filename(case_dir / "ct.nii.gz").dataobj, dtype=np.uint8)
-    return Scene(case_dir.name, anatomy, clots, alarms, centre, radius, ct, findings)
+    marks = _marks(
+        read_mask(case_dir / "clots.nii.gz"), read_mask(case_dir / "model_regions.nii.gz"), findings
+    )
+    lungs = read_mask(case_dir / "lungs.nii.gz") > 0
+    return Scene(case_dir.name, anatomy, clots, alarms, centre, radius, ct, marks, lungs, findings)
+
+
+MARK_CODES = {"found": 1, "missed": 2, "false_alarm": 3}
+
+
+def _marks(
+    clots: NDArray[np.float32], regions: NDArray[np.float32], findings: dict[str, Any]
+) -> NDArray[np.uint8]:
+    """Label volume of the outcomes: 1 found, 2 missed, 3 false alarm (display only)."""
+    marks = np.zeros(clots.shape, dtype=np.uint8)
+    for item in findings["clots"]:
+        marks[clots == item["id"]] = MARK_CODES.get(str(item["outcome"]), 0)
+    for item in findings["false_alarms"]:
+        marks[regions == item["id"]] = MARK_CODES["false_alarm"]
+    return marks
 
 
 @dataclass(frozen=True)
@@ -163,20 +185,36 @@ class Stage:
         self.plotter.set_background([c / 255 for c in BACKGROUND])
         self.plotter.enable_lightkit()
         self.plotter.enable_anti_aliasing("ssaa")
-        self.plotter.enable_ssao(radius=12.0, bias=1.0, kernel_size=128, blur=True)
+        self.occlusion = False
         self.actors: dict[str, Any] = {}
+        self.base_colors: dict[str, Rgb] = {}
         for key, mesh in scene.anatomy.items():
-            self.actors[key] = self._add(mesh, BY_KEY[key].color, key)
+            self.actors[key] = self._add(key, mesh, BY_KEY[key].color, key)
         for clot in scene.clots:
-            self.actors[f"clot{clot.ident}"] = self._add(
-                clot.mesh, BY_KEY[clot.outcome].color, "clot"
-            )
+            name = f"clot{clot.ident}"
+            self.actors[name] = self._add(name, clot.mesh, BY_KEY[clot.outcome].color, "clot")
         for alarm in scene.alarms:
-            self.actors[f"alarm{alarm.ident}"] = self._add(
-                alarm.mesh, BY_KEY["false_alarm"].color, "alarm"
-            )
+            name = f"alarm{alarm.ident}"
+            self.actors[name] = self._add(name, alarm.mesh, BY_KEY["false_alarm"].color, "alarm")
+        low, high = scene.centre - scene.radius, scene.centre + scene.radius
+        plane = pv.Plane(
+            center=(*scene.centre[:2], low[2]),
+            direction=(0, 0, 1),
+            i_size=float(high[0] - low[0]),
+            j_size=float(high[1] - low[1]),
+        )
+        self.actors["plane"] = self._add("plane", plane, (170, 200, 240), "plane")
 
-    def _add(self, mesh: pv.PolyData, color: Rgb, kind: str) -> Any:
+    def set_plane(self, z: float | None) -> None:
+        """Show the scanning plane at height ``z`` (mm), or hide it."""
+        actor = self.actors["plane"]
+        actor.SetVisibility(z is not None)
+        if z is not None:
+            actor.SetPosition(0.0, 0.0, z - float(self.scene.centre[2] - self.scene.radius))
+            actor.GetProperty().SetOpacity(0.22)
+
+    def _add(self, key: str, mesh: pv.PolyData, color: Rgb, kind: str) -> Any:
+        self.base_colors[key] = color
         actor = self.plotter.add_mesh(
             mesh,
             color=[c / 255 for c in color],
@@ -191,6 +229,8 @@ class Stage:
     def apply(self, looks: dict[str, Look], clot_colors: dict[str, Rgb] | None = None) -> None:
         """Show, hide and style layers. Keys not listed are hidden."""
         for key, actor in self.actors.items():
+            if key == "plane":
+                continue
             look = looks.get(key, Look())
             actor.SetVisibility(look.opacity > 0)
             prop = actor.GetProperty()
@@ -201,8 +241,8 @@ class Stage:
             else:
                 prop.SetRepresentationToSurface()
             prop.SetAmbient(0.25 + 0.55 * look.emphasis)
-            if clot_colors and key in clot_colors:
-                prop.SetColor([c / 255 for c in clot_colors[key]])
+            chosen = (clot_colors or {}).get(key, self.base_colors[key])
+            prop.SetColor([c / 255 for c in chosen])
 
     def set_camera(self, camera: Camera) -> None:
         """Place the camera on an orbit around ``camera.focal``."""
@@ -217,8 +257,17 @@ class Stage:
         focal = np.asarray(camera.focal)
         self.plotter.camera_position = [tuple(focal + offset), tuple(focal), (0.0, 0.0, 1.0)]
         self.plotter.camera.SetViewAngle(camera.view_angle)
+        self._set_occlusion(camera.distance > OCCLUSION_MIN_DISTANCE * self.scene.radius)
         self.plotter.camera.SetWindowCenter(WINDOW_SHIFT, 0.0)
         self.plotter.renderer.ResetCameraClippingRange()
+
+    def _set_occlusion(self, wanted: bool) -> None:
+        """Ambient occlusion in overview shots; close-ups draw without it (it bands up there)."""
+        if wanted and not self.occlusion:
+            self.plotter.enable_ssao(radius=12.0, bias=1.0, kernel_size=128, blur=True)
+        elif self.occlusion and not wanted:
+            self.plotter.disable_ssao()
+        self.occlusion = wanted
 
     def render(self) -> NDArray[np.uint8]:
         """Return the current frame as an RGB array."""
@@ -240,6 +289,24 @@ class Stage:
             (ndc[:, 0] + 1) / 2 * width, (1 - ndc[:, 1]) / 2 * height
         ]
         return pixels
+
+    def surface_point(
+        self, key: str, anchor: tuple[float, float]
+    ) -> tuple[NDArray[np.float64], tuple[float, float]]:
+        """Return the visible surface point of layer ``key`` nearest to the pixel ``anchor``.
+
+        Only points facing the camera are considered, so a leader line never ends in empty space
+        or behind the structure. Returns the world point and its pixel position.
+        """
+        mesh = self.scene.anatomy[key]
+        points = np.asarray(mesh.points, dtype=np.float64)
+        normals = np.asarray(mesh.point_data["Normals"], dtype=np.float64)
+        eye = np.asarray(self.plotter.camera_position[0], dtype=np.float64)
+        facing = np.einsum("ij,ij->i", normals, eye - points) > 0
+        points = points[facing] if facing.any() else points
+        pixels = self.project(points)
+        nearest = int(np.argmin(np.hypot(pixels[:, 0] - anchor[0], pixels[:, 1] - anchor[1])))
+        return points[nearest], (float(pixels[nearest, 0]), float(pixels[nearest, 1]))
 
     def close(self) -> None:
         """Release the window."""
