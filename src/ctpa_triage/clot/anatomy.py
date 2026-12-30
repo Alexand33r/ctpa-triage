@@ -1,7 +1,7 @@
 """Anatomy filter: down-weight model candidates far from the lung arteries (ADR 0005 addendum).
 
 A clot can only sit inside a pulmonary artery. The rule, its grid and the way the setting is
-chosen (on the other four folds only) are fixed in the ADR before any result was looked at.
+chosen (on the model's own validation scans only) are fixed in the ADR before any result.
 """
 
 import json
@@ -25,7 +25,9 @@ from ctpa_triage.clot.froc import (
     find_candidates,
     sensitivity_at,
     summarize,
+    threshold_at,
 )
+from ctpa_triage.clot.run import Derived
 
 MARGINS_MM = (0.0, 3.0, 6.0, 9.0, 12.0, 18.0)
 WEIGHTS = (0.0, 0.25, 0.5)
@@ -111,58 +113,76 @@ def case_results(
     return results
 
 
-def choose_setting(others: dict[str, list[CaseResult]]) -> Setting:
-    """Pick the setting with the best sensitivity at 1 FP per scan on ``others``.
+def choose_setting(validation: dict[str, list[CaseResult]]) -> Setting:
+    """Pick the setting with the best sensitivity at 1 FP per scan on a model's validation scans.
 
     Ties go to the larger margin, then the larger weight (the weaker filter).
     """
-    best = max(
+    return max(
         SETTINGS,
-        key=lambda s: (sensitivity_at(others[s.name], PRIMARY), s.margin_mm, s.weight),
+        key=lambda s: (sensitivity_at(validation[s.name], PRIMARY), s.margin_mm, s.weight),
     )
-    return best
+
+
+def operating_point(validation: list[CaseResult], test: list[CaseResult]) -> dict[str, float]:
+    """Clots found and false alarms per scan on ``test`` at the threshold set on ``validation``."""
+    threshold = threshold_at(validation, PRIMARY)
+    scores = [s for r in test for s in r.clot_scores]
+    return {
+        "threshold": threshold,
+        "found": float(sum(s is not None and s >= threshold for s in scores)),
+        "clots": float(len(scores)),
+        "fp_per_scan": sum(s >= threshold for r in test for s in r.fp_scores) / len(test),
+    }
 
 
 def compare_folds(
-    results: dict[str, dict[str, CaseResult]], folds: dict[str, int]
+    test: dict[str, dict[str, CaseResult]],
+    validation: dict[int, dict[str, dict[str, CaseResult]]],
+    folds: dict[str, int],
 ) -> list[dict[str, Any]]:
-    """Per test fold: the chosen setting and the old and new summaries.
+    """Per test fold: the chosen setting and the old and new results.
 
-    ``results[setting_name][case_id]`` holds every scan's facts. The setting for fold k is chosen
-    on the scans of the other four folds only.
+    ``test[setting][case_id]`` holds every scan's facts from the model that never saw it;
+    ``validation[fold][setting][case_id]`` the facts of the validation scans of fold k's model.
+    The setting and the threshold for fold k are chosen on those validation scans only.
     """
     rows: list[dict[str, Any]] = []
     for fold in range(FOLD_COUNT):
-        others = {
-            name: [r for c, r in per.items() if folds[c] != fold] for name, per in results.items()
-        }
-        test = {
-            name: [r for c, r in per.items() if folds[c] == fold] for name, per in results.items()
-        }
-        chosen = choose_setting(others)
+        val = {name: list(per.values()) for name, per in validation[fold].items()}
+        own = {name: [r for c, r in per.items() if folds[c] == fold] for name, per in test.items()}
+        chosen = choose_setting(val)
         rows.append(
             {
                 "fold": fold,
                 "setting": chosen.name,
                 "margin_mm": chosen.margin_mm,
                 "weight": chosen.weight,
-                "old": summarize(test[BASELINE.name]),
-                "new": summarize(test[chosen.name]),
+                "old": summarize(own[BASELINE.name]),
+                "new": summarize(own[chosen.name]),
+                "old_operating": operating_point(val[BASELINE.name], own[BASELINE.name]),
+                "new_operating": operating_point(val[chosen.name], own[chosen.name]),
             }
         )
     return rows
 
 
-def run_comparison(derived_root: Path, prep_dir: Path, pred_dir: Path, folds_path: Path) -> Path:
+def run_comparison(derived: Derived) -> Path:
     """Score every scan under every setting, compare per fold and write ``anatomy.json``."""
-    folds = read_folds(folds_path)
-    vessels = derived_root / "vessels"
-    per_setting: dict[str, dict[str, CaseResult]] = {}
+    folds = read_folds(derived.folds)
+    vessels = derived.root / "vessels"
+    test: dict[str, dict[str, CaseResult]] = {}
     for case_id in sorted(folds):
-        for name, result in case_results(prep_dir, pred_dir, vessels, case_id).items():
-            per_setting.setdefault(name, {})[case_id] = result
-    rows = compare_folds(per_setting, folds)
-    path = derived_root / "results" / "anatomy.json"
+        for name, result in case_results(derived.prep, derived.pred, vessels, case_id).items():
+            test.setdefault(name, {})[case_id] = result
+    validation: dict[int, dict[str, dict[str, CaseResult]]] = {}
+    for fold in range(FOLD_COUNT):
+        directory = derived.pred / "val" / f"fold{fold}"
+        for path in sorted(directory.glob("*.npz")):
+            for name, result in case_results(derived.prep, directory, vessels, path.stem).items():
+                validation.setdefault(fold, {}).setdefault(name, {})[path.stem] = result
+    rows = compare_folds(test, validation, folds)
+    path = derived.results / "anatomy.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(rows))
     return path
@@ -174,8 +194,10 @@ def build_report(rows: list[dict[str, Any]]) -> str:
         "# Results: anatomy filter",
         "",
         "Protocol: `docs/decisions/0005-clot-localization.md`, addendum written before any result.",
-        "Each fold's setting was chosen on the other four folds only. Sensitivity per marked clot",
-        "at 1, 2 and 4 false positives per scan; old is the unfiltered model.",
+        "Each fold's setting and threshold were chosen on that model's own validation scans. The",
+        "primary metric is the sensitivity per marked clot at 1 false positive per scan read off",
+        "the test fold's FROC curve; old is the unfiltered model. The operating point lists clots",
+        "found and false alarms per scan actually observed at the validation threshold.",
         "",
         "| Fold | Setting | Old at 1 FP | New at 1 FP | Difference |",
         "|---|---|---|---|---|",
@@ -201,6 +223,14 @@ def build_report(rows: list[dict[str, Any]]) -> str:
         old_mean = mean(r["old"][key] for r in rows)
         new_mean = mean(r["new"][key] for r in rows)
         lines.append(f"- At {level} FP per scan: old {old_mean:.3f}, new {new_mean:.3f}.")
+    for tag in ("old", "new"):
+        found = sum(r[f"{tag}_operating"]["found"] for r in rows)
+        clots = sum(r[f"{tag}_operating"]["clots"] for r in rows)
+        alarms = mean(r[f"{tag}_operating"]["fp_per_scan"] for r in rows)
+        lines.append(
+            f"- Operating point ({tag}): found {found:.0f} of {clots:.0f} clots, "
+            f"{alarms:.2f} false alarms per scan on average over folds."
+        )
     old_dice = mean(r["old"]["mean_dice"] for r in rows)
     new_dice = mean(r["new"]["mean_dice"] for r in rows)
     lines.append(f"- Dice of detected clots: old {old_dice:.3f}, new {new_dice:.3f}.")

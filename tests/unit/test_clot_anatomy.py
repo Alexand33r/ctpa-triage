@@ -23,7 +23,7 @@ from ctpa_triage.clot.anatomy import (
     filter_candidates,
     run_comparison,
 )
-from ctpa_triage.clot.data import make_folds, write_folds
+from ctpa_triage.clot.data import make_folds, read_folds, write_folds
 from ctpa_triage.clot.froc import Candidates, CaseResult
 from ctpa_triage.clot.run import Derived
 from ctpa_triage.clot.vessels import VesselError, segment_all, write_hu_crop
@@ -89,7 +89,8 @@ def test_choose_setting_and_compare_folds() -> None:
     assert choose_setting(others).name == "m6_w0.25"
     ties = {name: list(per.values()) for name, per in fake_results("none").items()}
     assert choose_setting(ties) == Setting(18.0, 0.5)
-    rows = compare_folds(results, folds)
+    validation = dict.fromkeys(range(5), results)
+    rows = compare_folds(results, validation, folds)
     assert [row["fold"] for row in rows] == [0, 1, 2, 3, 4]
     assert all(row["setting"] == "m6_w0.25" for row in rows)
     report = build_report(rows)
@@ -105,16 +106,22 @@ def test_case_results_run_comparison_and_cli(
     write_prepared(derived.prep, ids)
     write_folds(make_folds(ids), derived.folds)
     derived.pred.mkdir(parents=True)
+    for fold in range(5):
+        (derived.pred / "val" / f"fold{fold}").mkdir(parents=True)
     for case_id in ids:
         probability = np.zeros((32, 32, 32), np.float16)
         probability[14:18, 14:18, 14:18] = 0.9
         np.savez_compressed(derived.pred / f"{case_id}.npz", probability=probability)
+        np.savez_compressed(
+            derived.pred / "val" / f"fold{read_folds(derived.folds)[case_id]}" / f"{case_id}.npz",
+            probability=probability,
+        )
         write_arteries(
             derived.root / "vessels" / f"seg_{case_id}" / "lung_arteries.nii.gz", (16, 16, 16)
         )
     per = case_results(derived.prep, derived.pred, derived.root / "vessels", "001")
     assert set(per) == {BASELINE.name, *(s.name for s in SETTINGS)}
-    path = run_comparison(derived.root, derived.prep, derived.pred, derived.folds)
+    path = run_comparison(derived)
     assert len(json.loads(path.read_text())) == 5
 
     monkeypatch.chdir(tmp_path)

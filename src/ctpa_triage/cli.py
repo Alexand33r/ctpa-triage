@@ -667,7 +667,7 @@ def clot_anatomy_command(
     """Score the anatomy filter on all folds and write the paired comparison."""
     derived = Derived(_settings().data_dir)
     try:
-        path = run_comparison(derived.root, derived.prep, derived.pred, derived.folds)
+        path = run_comparison(derived)
     except (ClotDataError, OSError) as error:
         raise _fail(f"cannot compare ({type(error).__name__})") from None
     out.write_text(build_anatomy_report(json.loads(path.read_text())))
