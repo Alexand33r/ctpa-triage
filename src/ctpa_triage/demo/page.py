@@ -169,8 +169,8 @@ RSPECT research data are shown, because its license forbids it.</p>
 <p>Number of marked clots the model finds, with the false alarms it raised, pooled over the
 5 cross-validation folds. Each model's score threshold was set on the other four folds. An
 earlier version of this page quoted 0.52 at 1 false alarm per scan; that threshold was set on
-the same scans it was scored on and is not honest. A corrected model is being trained. 89 of
-the 91 scans contain clots (two have empty masks), so this measures localization, not triage.
+the same scans it was scored on and is not honest. A corrected model is being trained. 89 of the 91
+scans contain clots (two have empty masks), so this measures localization, not triage.
 A simple intensity rule finds {LOCALIZATION_RULE:.2f}.</p>
 {localization}
 <h3>Which clots are found (same threshold)</h3>{groups}
