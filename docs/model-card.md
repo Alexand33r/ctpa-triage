@@ -13,16 +13,18 @@ CAD-PE (91 CT pulmonary angiograms with radiologist clot masks), Creative Common
 DOI 10.21227/9bw7-6823. About 55 scans per fold for training, 18 for choosing the epoch, 18
 held out. Scans 002 and 031 have empty masks. Nothing from RSPECT or INSPECT was used.
 
-## Results
-5-fold cross-validation, mean and spread over folds (`docs/clot-results.md`): sensitivity per
-clot 0.52 ± 0.11 at 1 false positive per scan, 0.56 ± 0.11 at 2 and 0.62 ± 0.08 at 4.
-Large clots are found far more often than small ones, central more often than peripheral.
+## Results (version 1, corrected 2026-12-30)
+5-fold cross-validation, each model scored at a threshold set on the other four folds
+(`docs/clot-results.md`): 95 of 317 marked clots found (0.30) with 1.08 false alarms per scan
+observed; large clots 61 of 106, small 15 of 106. Per fold the false alarms ranged from 0.00 to
+2.61 per scan. An earlier version of this card quoted 0.52 at 1 false positive per scan; that
+threshold was set on the test folds and is withdrawn. The output layer of this model was
+defective (its probabilities could not exceed about 0.53); version 2 fixes it and is in training.
 The outline overlap (Dice) of detected clots is low, 0.14 ± 0.07.
 
 ## Operating point in the demo
-The demo shows model regions at the score threshold that allows 1 false positive per scan, set
-on the other four folds (about 0.51). The numbers on the page are therefore lower than the
-all-candidates view an earlier version showed.
+The demo shows model regions at the score threshold chosen on the other four folds
+(about 0.51), which raised 1.08 false alarms per scan on average.
 
 ## Limits
 - Every scan has emboli, so false alarm rates on scans without PE are unknown.
