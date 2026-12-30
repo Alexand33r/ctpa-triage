@@ -645,8 +645,7 @@ def demo_film_command(
         cut_loop(silent, target.with_name(f"{target.stem}-loop.mp4"), begin, min(14.0, length))
         poster(silent, target.with_name(f"{target.stem}-poster.png"), begin + 0.6 * length)
         if music is not None:
-            long = min(frames / 30, probe_seconds(music))
-            add_music(silent, music, target, long)
+            add_music(silent, music, target, probe_seconds(music), frames / 30)
     except (FilmError, KeyError, OSError) as error:
         raise _fail(f"cannot render the film ({type(error).__name__}: {error})") from None
     typer.echo(f"wrote {target.name}: {frames / 30:.0f} s")

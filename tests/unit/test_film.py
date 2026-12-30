@@ -58,6 +58,8 @@ def write_export(root: Path) -> tuple[Path, dict[str, Any]]:
         nib.save(nifti(data, np.diag([1.5, 1.5, 1.5, 1.0])), directory / f"{name}.nii.gz")
     findings = {
         "case_id": "009",
+        "reference_clots": 2,
+        "lost_clots": 0,
         "clots": [
             {
                 "id": 1,
@@ -90,6 +92,18 @@ def test_scene_stage_and_colours(tmp_path: Path) -> None:
     assert len(scene.clots) == 2 and len(scene.alarms) == 1
     assert scene.radius > 0 and len(scene.focal) == 3
     assert set(np.unique(scene.marks)) == {0, 1, 2, 3}
+    tiny = np.zeros((9, 9, 9), np.float32)
+    tiny[4, 4, 4] = 1
+    assert mask_mesh(tiny) is not None  # a one-voxel clot is not smoothed away
+    with pytest.raises(ValueError, match="marked"):
+        load_scene(directory, {**findings, "reference_clots": 3})
+    ghost = {"id": 7, "outcome": "missed", "volume_ml": 0.1, "central": False, "centre": [1, 1, 1]}
+    assert len(load_scene(directory, {**findings, "clots": [*findings["clots"], ghost]}).clots) == 2
+    nib.save(
+        nifti(np.zeros((40, 40, 40), np.uint8), np.diag([1.5, 1.5, 1.5, 1.0])),
+        directory / "lung_airways.nii.gz",
+    )
+    assert "airways" not in load_scene(directory, findings).anatomy
     assert mask_mesh(np.zeros((4, 4, 4), np.float32)) is None
     assert mask_mesh(np.ones((1, 1, 1), np.float32), smooth=False) is not None
     stage = Stage(scene, (film.WIDTH, film.HEIGHT))
@@ -153,7 +167,7 @@ def test_every_shot_renders_at_key_moments(tmp_path: Path) -> None:
             "marks": (0.1, 0.9),
             "answer": (0.1, 0.4, 0.7, 0.95),
             "miss": (0.1, 0.9),
-            "how_it_works": tuple((k + 0.5) / 6 for k in range(6)),
+            "how_it_works": (*((k + 0.5) / 6 for k in range(6)), 2.8 / 6, 3.9 / 6, 5.9 / 6),
             "results": (0.1, 0.9),
             "end": (0.5,),
         }
@@ -162,8 +176,11 @@ def test_every_shot_renders_at_key_moments(tmp_path: Path) -> None:
                 frame = shot.render(t)
                 assert frame.shape == (film.HEIGHT, film.WIDTH, 3), (shot.name, t)
         captions: list[tuple[float, float, str]] = []
-        frames = list(film.storyboard(listed[:2], scale=0.02, captions=captions))
+        starts: dict[str, tuple[float, float]] = {}
+        frames = list(film.storyboard(listed[:2], scale=0.02, captions=captions, starts=starts))
+        assert set(starts) == {"hook", "why"}
         assert len(frames) == 9 and captions
+        assert len(list(film.storyboard(listed[-1:], scale=0.02))) == 4
         assert film.srt(captions).startswith("1\n00:00:00,")
         assert film.middle([]) is None
         with pytest.raises(FilmError, match="too many clots"):
@@ -177,6 +194,14 @@ def test_every_shot_renders_at_key_moments(tmp_path: Path) -> None:
 
 
 def test_layout_rules_and_helpers() -> None:
+    empty = Canvas(blank())
+    empty.legend([])
+    assert empty.boxes == []
+    crowded = Canvas(blank())
+    crowded.text((SAFE, 300), "first line", 60, width=600)
+    crowded.text((SAFE + 20, 330), "second line", 60, width=600)
+    with pytest.raises(FilmError, match="overlaps"):
+        crowded.check()
     assert ease(-1) == 0 and ease(2) == 1 and ease(0.5) == 0.5
     outside = Canvas(blank())
     outside.text((0, 100), "x", 30)
@@ -288,6 +313,8 @@ def test_headline_numbers_groups_and_selection(tmp_path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"cases": [c.__dict__ for c in cases[fold::5]]}))
     assert len(load_results(tmp_path)) == 20
+    two = [ClotOutcome(case, 10.0, k % 2 == 0, True) for case in ("a", "b") for k in range(3)]
+    assert len(select_cases(Headline(two, 1, 1, 1.0, 1.0, [np.zeros(81)] * 5))) == 2
 
 
 def test_cli_film(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -325,6 +352,15 @@ def test_cli_film(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         app, ["demo", "film", "--case", "c01", "--source", str(source), "--music", "m.ogg"]
     )
     assert with_music.exit_code == 0 and made[-1] == "music"
+
+    def broken(*_a: object) -> None:
+        raise FilmError("no sound")
+
+    monkeypatch.setattr(cli_module, "add_music", broken)
+    failed = runner.invoke(
+        app, ["demo", "film", "--case", "c01", "--source", str(source), "--music", "m.ogg"]
+    )
+    assert failed.exit_code == 1 and "no sound" in failed.output
     picked = runner.invoke(app, ["demo", "film", "--source", str(source)])
     assert picked.exit_code == 1
     assert runner.invoke(app, ["demo", "film", "--case", "BAD!"]).exit_code == 1
@@ -345,12 +381,14 @@ def test_release_steps_call_ffmpeg(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr("subprocess.run", fake_run)
     silent, music = tmp_path / "s.mp4", tmp_path / "m.ogg"
-    release.add_music(silent, music, tmp_path / "o.mp4", 98.4)
+    release.add_music(silent, music, tmp_path / "o.mp4", 98.4, 105.0)
+    release.add_music(silent, music, tmp_path / "o2.mp4", 98.4, 60.0)
     release.cut_loop(silent, tmp_path / "l.mp4", 30.0, 14.0)
     release.poster(silent, tmp_path / "p.png", 40.0)
     assert release.probe_seconds(music) == pytest.approx(98.4)
-    assert "loudnorm=I=-20" in " ".join(calls[0]) and "-shortest" in calls[0]
-    assert "scale=960:-2" in " ".join(calls[1]) and "-frames:v" in calls[2]
+    assert "loudnorm=I=-20" in " ".join(calls[0]) and "acrossfade" in " ".join(calls[0])
+    assert "acrossfade" not in " ".join(calls[1]) and calls[1].count("-i") == 2
+    assert "scale=960:-2" in " ".join(calls[2]) and "-frames:v" in calls[3]
 
     class Failed:
         returncode = 3

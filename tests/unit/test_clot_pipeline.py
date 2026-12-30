@@ -313,6 +313,10 @@ def test_prepare_all_and_cli(
     assert trained.exit_code == 0
     assert seen == [(2, 3, 4)]
     assert runner.invoke(app, ["clot", "evaluate", "--method", "bad"]).exit_code == 1
+    assert (
+        runner.invoke(app, ["clot", "evaluate", "--method", "rule", "--split", "bad"]).exit_code
+        == 1
+    )
     monkeypatch.setattr(
         cli_module,
         "evaluate_fold",
@@ -487,3 +491,17 @@ def test_exported_outcomes_equal_the_headline_rule(tmp_path: Path) -> None:
         finding = export_case(case, saved, tmp_path / str(threshold), threshold)
         headline_found = sum(s is not None and s >= threshold for s in result.clot_scores)
         assert finding["reference_found"] == headline_found
+
+
+def test_lung_outline_drops_a_loose_pocket_of_air() -> None:
+    from ctpa_triage.clot.export import lung_outline
+
+    image = np.full((30, 30, 30), 40, dtype=np.int16)
+    image[5:15, 5:25, 5:12] = -800  # left lung
+    image[5:15, 5:25, 16:23] = -800  # right lung
+    image[22:25, 14:17, 14:17] = -800  # small pocket of air below
+    outline = lung_outline(image)
+    assert outline[10, 10, 8] == 1
+    assert outline[10, 10, 20] == 1
+    assert outline[23, 15, 15] == 0
+    assert lung_outline(np.full((8, 8, 8), 40, dtype=np.int16)).max() == 0

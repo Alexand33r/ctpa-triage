@@ -38,13 +38,15 @@ def predicted_mask(logits: NDArray[np.float32], score_threshold: float) -> NDArr
 
 OUTCOME_FILES = ("found", "missed", "false_alarm")
 LUNG_AIR_HU = -400
+LUNG_MIN_SHARE = 0.25
 
 
 def lung_outline(image: NDArray[np.int16]) -> NDArray[np.uint8]:
     """Return a display-only lung mask: air in the crop that does not touch its sides.
 
-    The two largest such components are kept. It is used to draw the lung outline, never to
-    measure anything.
+    The two largest such components are kept, the second only if it is at least a quarter of
+    the first, so a loose pocket of air below the lungs is not drawn. It is used to draw the lung
+    outline, never to measure anything.
     """
     labels, count = ndimage.label(image < LUNG_AIR_HU)
     if count == 0:
@@ -63,6 +65,7 @@ def lung_outline(image: NDArray[np.int16]) -> NDArray[np.uint8]:
     sizes[border] = 0
     sizes[0] = 0
     keep = np.argsort(sizes)[::-1][:2]
+    keep = keep[sizes[keep] >= LUNG_MIN_SHARE * sizes[keep[0]]]
     keep = keep[sizes[keep] > 0]
     return np.isin(labels, keep).astype(np.uint8)
 

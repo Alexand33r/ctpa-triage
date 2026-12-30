@@ -69,23 +69,40 @@ def read_mask(path: Path) -> NDArray[np.float32]:
     return np.asarray(np.asanyarray(image.dataobj), dtype=np.float32)
 
 
+SMALL_MASK_VOXELS = 80
+
+
+def _contour(values: NDArray[np.float32], shape: tuple[int, ...]) -> pv.PolyData:
+    grid = pv.ImageData(dimensions=shape, spacing=(VOXEL_MM,) * 3, origin=(-2 * VOXEL_MM,) * 3)
+    grid.point_data["m"] = values.ravel(order="F")
+    surface: pv.PolyData = grid.contour([0.5], scalars="m")
+    return surface
+
+
 def mask_mesh(mask: NDArray[np.float32], smooth: bool = True) -> pv.PolyData | None:
-    """Extract a smooth surface from a binary mask, or None if the mask is empty."""
+    """Extract a surface from a binary mask, or None if the mask is empty.
+
+    Smoothing is for display only. Small masks are not smoothed (it would erase them), so
+    no marked clot is lost.
+    """
     if not (mask > 0).any():
         return None
     padded = np.pad((mask > 0).astype(np.float32), 2)
-    field_values = ndimage.gaussian_filter(padded, SMOOTH_SIGMA) if smooth else padded
-    grid = pv.ImageData(
-        dimensions=padded.shape, spacing=(VOXEL_MM,) * 3, origin=(-2 * VOXEL_MM,) * 3
+    smooth = smooth and int((mask > 0).sum()) >= SMALL_MASK_VOXELS
+    surface = _contour(
+        ndimage.gaussian_filter(padded, SMOOTH_SIGMA) if smooth else padded, padded.shape
     )
-    grid.point_data["m"] = field_values.ravel(order="F")
-    surface = grid.contour([0.5], scalars="m")
-    if surface.n_points == 0:
-        return None
     if smooth:
         surface = surface.smooth_taubin(n_iter=TAUBIN_ITERATIONS, pass_band=0.1)
     normals: pv.PolyData = surface.compute_normals(auto_orient_normals=False, split_vertices=False)
     return normals
+
+
+def _anchor(mesh: pv.PolyData) -> NDArray[np.float64]:
+    """The surface point nearest the mesh centroid, so rings and cameras land on the clot."""
+    points = np.asarray(mesh.points, dtype=np.float64)
+    centroid = np.asarray(mesh.center, dtype=np.float64)
+    return np.asarray(points[int(np.argmin(((points - centroid) ** 2).sum(axis=1)))])
 
 
 def _instances(
@@ -101,7 +118,7 @@ def _instances(
                 int(item["id"]),
                 str(item.get("outcome", "false_alarm")),
                 mesh,
-                np.asarray(mesh.center, dtype=np.float64),
+                _anchor(mesh),
                 float(item["volume_ml"]),
                 bool(item.get("central", False)),
             )
@@ -115,6 +132,7 @@ def load_scene(case_dir: Path, findings: dict[str, Any]) -> Scene:
 
     Raises:
         FileNotFoundError: an exported file is missing.
+        ValueError: a marked clot is neither drawn nor counted as lost.
     """
     anatomy = {}
     for key, name in ANATOMY_FILES.items():
@@ -122,6 +140,12 @@ def load_scene(case_dir: Path, findings: dict[str, Any]) -> Scene:
         if mesh is not None:
             anatomy[key] = mesh
     clots = _instances(read_mask(case_dir / "clots.nii.gz"), findings["clots"], "clots")
+    lost = int(findings.get("lost_clots", 0))
+    if len(clots) + lost != int(findings["reference_clots"]):
+        raise ValueError(
+            f"scan {case_dir.name}: {len(clots)} clots drawn and {lost} lost, but "
+            f"{findings['reference_clots']} marked"
+        )
     alarms = _instances(
         read_mask(case_dir / "model_regions.nii.gz"), findings["false_alarms"], "alarms"
     )

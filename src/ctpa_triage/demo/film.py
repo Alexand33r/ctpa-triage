@@ -89,6 +89,7 @@ class Box:
     w: int
     h: int
     words: int
+    solid: bool = False
 
 
 class Canvas:
@@ -108,16 +109,27 @@ class Canvas:
         fill: Rgb = TEXT,
         width: int = LEFT,
         weight: int = 500,
+        panel: bool = False,
     ) -> Box:
-        """Draw wrapped text with its top-left at ``xy`` and return its box."""
+        """Draw wrapped text with its top-left at ``xy`` and return its box.
+
+        With ``panel`` the text sits on a solid panel, so it may cross the 3D model.
+        """
         x, y = xy
         lines = wrap(self.draw, text, size, width, weight)
+        if panel:
+            span = int(max(self.draw.textlength(line, font=font(size, weight)) for line in lines))
+            self.draw.rounded_rectangle(
+                (x - 16, y - 8, x + span + 16, y + int(size * 1.28) * len(lines) + 4),
+                14,
+                fill=(*PANEL, 245),
+            )
         for index, line in enumerate(lines):
             self.draw.text(
                 (x, y + index * int(size * 1.28)), line, fill=fill, font=font(size, weight)
             )
         used = int(max(self.draw.textlength(line, font=font(size, weight)) for line in lines))
-        box = Box(x, y, used, int(size * 1.28) * len(lines), len(text.split()))
+        box = Box(x, y, used, int(size * 1.28) * len(lines), len(text.split()), panel)
         self.boxes.append(box)
         return box
 
@@ -143,14 +155,22 @@ class Canvas:
 
     def legend(self, layers: list[Layer]) -> None:
         """A small persistent legend of the layers now visible."""
-        row = 40
-        y = HEIGHT - SAFE - row * len(layers)
+        if not layers:
+            return
+        row = 46
+        size = 30
+        width = max(int(self.draw.textlength(layer.label, font=font(size))) for layer in layers)
+        top = HEIGHT - SAFE - row * len(layers)
+        self.draw.rounded_rectangle(
+            (SAFE - 16, top - 12, SAFE + 62 + width + 8, HEIGHT - SAFE + 10),
+            14,
+            fill=(*PANEL, 235),
+        )
         for index, layer in enumerate(layers):
-            cy = y + index * row
-            self.mark((SAFE + 15, cy + 15), 13, layer.key, layer.color)
-            self.draw.text(
-                (SAFE + 44, cy - 3), f"{layer.label} ({layer.cue})", fill=TEXT, font=font(25)
-            )
+            cy = top + index * row
+            self.mark((SAFE + 15, cy + 17), 13, layer.key, layer.color)
+            self.draw.text((SAFE + 46, cy), layer.label, fill=TEXT, font=font(size))
+        self.boxes.append(Box(SAFE, top, width + 46, row * len(layers), len(layers), True))
 
     def mark(self, centre: tuple[float, float], radius: int, key: str, color: Rgb) -> None:
         """A symbol of an outcome with its non-colour cue: solid, solid with a ring, hollow."""
@@ -176,6 +196,7 @@ class Canvas:
     def counters(self, y: int, items: list[tuple[str, int]]) -> None:
         """Three separate counters, each in the colour and cue of its outcome."""
         x = SAFE
+        self.draw.rounded_rectangle((SAFE - 16, y - 10, SAFE + 800, y + 76), 14, fill=(*PANEL, 235))
         for key, count in items:
             layer = BY_KEY[key]
             self.mark((x + 22, y + 30), 14, key, layer.color)
@@ -189,8 +210,9 @@ class Canvas:
     def inset(self, image: Image.Image, xy: tuple[int, int], caption: str) -> None:
         """A CT slice in a frame with a caption above it."""
         x, y = xy
-        self.text((x, y - 50), caption, 30, MUTED, LEFT)
+        self.text((x, y - 50), caption, 30, MUTED, LEFT, panel=True)
         self.image.paste(image, (x, y))
+        self.boxes.append(Box(x, y, image.width, image.height, 0, True))
         self.draw.rectangle(
             (x - 2, y - 2, x + image.width + 1, y + image.height + 1), outline=MUTED
         )
@@ -204,10 +226,21 @@ class Canvas:
                 raise FilmError(f"label outside the safe area at {box.x},{box.y}")
             if box.words > MAX_WORDS * 3:
                 raise FilmError("too many words on screen")
-            if self.model is not None:
+            if self.model is not None and not box.solid:
                 covered = self.model[box.y : box.y + box.h, box.x : box.x + box.w]
                 if covered.mean() > 0.02:
                     raise FilmError(f"label covers the 3D model at {box.x},{box.y}")
+        for index, one in enumerate(self.boxes):
+            for other in self.boxes[index + 1 :]:
+                if (
+                    one.x < other.x + other.w
+                    and other.x < one.x + one.w
+                    and one.y < other.y + other.h
+                    and other.y < one.y + one.h
+                ):
+                    raise FilmError(
+                        f"text overlaps text at {one.x},{one.y} and {other.x},{other.y}"
+                    )
 
     def done(self) -> Frame:
         """Check the layout and return the frame."""
@@ -241,15 +274,42 @@ def slice_of(scene: Scene, clot: ClotMesh) -> int:
     return int(np.clip(round(clot.centre[2] / VOXEL_MM), 0, scene.ct.shape[2] - 1))
 
 
+def ring_on(
+    image: Image.Image, scene: Scene, clot: ClotMesh, color: Rgb, radius: float | None = None
+) -> Image.Image:
+    """Draw a ring around ``clot`` on a slice image of the scene (display only)."""
+    draw = ImageDraw.Draw(image)
+    scale = image.width / scene.ct.shape[0]
+    cx, cy = clot.centre[0] / VOXEL_MM * scale, clot.centre[1] / VOXEL_MM * scale
+    r = radius or max(20.0, 0.12 * image.width)
+    draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=color, width=4)
+    return image
+
+
 def slice_with_ring(scene: Scene, clot: ClotMesh, side: int, color: Rgb) -> Image.Image:
     """The slice through ``clot`` with a ring around it."""
-    image = slice_image(scene, slice_of(scene, clot), side)
-    draw = ImageDraw.Draw(image)
-    scale = side / scene.ct.shape[0]
-    cx, cy = clot.centre[0] / VOXEL_MM * scale, clot.centre[1] / VOXEL_MM * scale
-    radius = max(20.0, 0.12 * side)
-    draw.ellipse((cx - radius, cy - radius, cx + radius, cy + radius), outline=color, width=4)
-    return image
+    return ring_on(slice_image(scene, slice_of(scene, clot), side), scene, clot, color)
+
+
+def crop_around(scene: Scene, clot: ClotMesh, side: int, marks: bool = False) -> Image.Image:
+    """A square close-up of the slice through ``clot``, centred on it."""
+    full = slice_image(scene, slice_of(scene, clot), scene.ct.shape[0], marks)
+    half = 40
+    cx = int(np.clip(clot.centre[0] / VOXEL_MM, half, scene.ct.shape[0] - half))
+    cy = int(np.clip(clot.centre[1] / VOXEL_MM, half, scene.ct.shape[1] - half))
+    return full.crop((cx - half, cy - half, cx + half, cy + half)).resize(
+        (side, side), Image.Resampling.BILINEAR
+    )
+
+
+def marked_total(scene: Scene) -> int:
+    """How many clots the doctor marked in this scan, including any too small to draw."""
+    return int(scene.findings.get("reference_clots", len(scene.clots)))
+
+
+def lost_count(scene: Scene) -> int:
+    """Marked clots that vanished when the scan was resampled; they count as missed."""
+    return int(scene.findings.get("lost_clots", 0))
 
 
 @dataclass(frozen=True)
@@ -266,19 +326,25 @@ class Shot:
 
 
 def hook(scene: Scene) -> Shot:
-    """Shot 1: the real scan scrolls through its slices."""
+    """Shot 1: the real scan scrolls to the slice with a clot, and the clot is ringed."""
+    target = max(scene.clots, key=lambda c: c.volume_ml)
+    last = slice_of(scene, target)
     slices = scene.ct.shape[2]
     sentence = "Somewhere in these images is a blood clot."
+    reveal = "Here it is, marked by a doctor."
 
     def render(t: float) -> Frame:
-        position = int(ease(t) * (slices - 1))
+        position = int(ease(min(1.0, t / 0.8)) * last)
         canvas = Canvas(blank())
-        canvas.image.paste(slice_image(scene, position, 740), (WIDTH // 2 - 370, 190))
-        canvas.text((SAFE, 44), sentence, 62, width=1730, weight=650)
+        image = slice_image(scene, position, 740)
+        if t > 0.8:
+            ring_on(image, scene, target, DOCTOR.color, 60.0)
+        canvas.image.paste(image, (WIDTH // 2 - 370, 190))
+        canvas.text((SAFE, 44), reveal if t > 0.8 else sentence, 62, width=1730, weight=650)
         canvas.text((WIDTH // 2 - 370, 945), f"Slice {position + 1} of {slices}", 38, MUTED, 740)
         return canvas.done()
 
-    return Shot("hook", 7.0, render, ((0.05, 0.95, sentence),))
+    return Shot("hook", 7.0, render, ((0.05, 0.78, sentence), (0.8, 0.98, reveal)))
 
 
 def why() -> Shot:
@@ -323,6 +389,11 @@ def fly(start: Camera, end: Camera, u: float) -> Camera:
         start.distance + (end.distance - start.distance) * u,
         (focal[0], focal[1], focal[2]),
     )
+
+
+def closeness(scene: Scene, clot: ClotMesh) -> float:
+    """Camera distance that frames a whole clot: about three clot lengths, at most 1.3 radii."""
+    return float(min(scene.radius * 1.3, max(110.0, 3.2 * clot.mesh.length)))
 
 
 def clot_camera(clot: ClotMesh, distance: float, azimuth: float = 20.0) -> Camera:
@@ -420,11 +491,12 @@ def marks(stage: Stage) -> Shot:
     """Shot 4: the doctor's marks light up one by one with a counter."""
     scene = stage.scene
     order = ordered(scene)
-    total = len(order)
+    total = marked_total(scene)
     sentence = f"A doctor marked {total} clots in this scan."
 
     def render(t: float) -> Frame:
-        shown = int(ease(t * 1.2) * total + 0.5)
+        shown = int(ease(t * 1.2) * len(order) + 0.5)
+        counted = total if shown == len(order) else shown
         looks = dict(BASE_LOOKS)
         colors: dict[str, Rgb] = {}
         for clot in order[:shown]:
@@ -432,7 +504,14 @@ def marks(stage: Stage) -> Shot:
             colors[f"clot{clot.ident}"] = DOCTOR.color
 
         def notes(canvas: Canvas) -> None:
-            canvas.text((SAFE, 56), f"Doctor marked {shown} of {total}", 60, width=LEFT, weight=650)
+            canvas.text(
+                (SAFE, 56),
+                f"Doctor marked {counted} of {total}",
+                60,
+                width=LEFT,
+                weight=650,
+                panel=True,
+            )
 
         return draw_frame(stage, looks, orbit(scene, 0.6 + 0.4 * t), notes, colors)
 
@@ -476,9 +555,11 @@ def answer(stage: Stage) -> Shot:
             else:
                 looks[f"alarm{item.ident}"] = Look(1.0, "wire")
                 alarms += 1
+        if count == len(items):
+            missed += lost_count(scene)
         plane = low + (high - low) * part(t, 0.02, 0.3) if t < 0.3 else None
         landing = part(t, 0.65, 0.95)
-        camera = fly(end_pose, clot_camera(target, scene.radius * 1.3), landing)
+        camera = fly(end_pose, clot_camera(target, closeness(scene, target)), landing)
         camera = camera if t >= 0.65 else orbit(scene, t / 0.65)
         if landing > 0:
             fade = ease(landing)
@@ -492,10 +573,15 @@ def answer(stage: Stage) -> Shot:
         def notes(canvas: Canvas) -> None:
             if t < 0.3:
                 canvas.text(
-                    (SAFE, 56), "The AI reads the whole 3D scan.", 56, width=LEFT, weight=650
+                    (SAFE, 56),
+                    "The AI reads the whole 3D scan.",
+                    56,
+                    width=LEFT,
+                    weight=650,
+                    panel=True,
                 )
                 return
-            canvas.text((SAFE, 56), "What the AI found", 56, width=LEFT, weight=650)
+            canvas.text((SAFE, 56), "What the AI found", 56, width=LEFT, weight=650, panel=True)
             canvas.counters(150, [("found", found), ("missed", missed), ("false_alarm", alarms)])
             if landing > 0.4:
                 canvas.inset(
@@ -520,26 +606,26 @@ def miss(stage: Stage) -> Shot:
     target = middle([c for c in scene.clots if c.outcome == "missed"]) or scene.clots[0]
     start = orbit(scene, 1.0)
     sentence = "Small clots are hard."
-    detail = f"This one is {target.volume_ml:.2f} ml. The model missed it."
+    detail = f"Only {target.volume_ml:.2f} ml. The model missed it."
 
     def render(t: float) -> Frame:
         fade = ease(part(t, 0.0, 0.35))
         looks = {
-            "arteries": Look(0.8 - 0.6 * fade),
-            "veins": Look(0.65 - 0.47 * fade),
+            "arteries": Look(0.8 - 0.65 * fade),
+            "veins": Look(0.65 - 0.52 * fade),
             "airways": Look(0.55 * (1 - fade)),
             "lungs": Look(0.16 * (1 - fade)),
         }
         for clot in scene.clots:
             hero = clot is target
             looks[f"clot{clot.ident}"] = Look(
-                1.0 if hero else 1.0 - 0.7 * fade, emphasis=float(hero)
+                1.0 if hero else 1.0 - 0.92 * fade, emphasis=float(hero)
             )
         camera = fly(start, clot_camera(target, 170.0, 25.0), part(t, 0.0, 0.5))
 
         def notes(canvas: Canvas) -> None:
-            canvas.text((SAFE, 56), sentence, 62, width=LEFT, weight=650)
-            canvas.text((SAFE, 200), detail, 38, MUTED, LEFT)
+            canvas.text((SAFE, 56), sentence, 62, width=LEFT, weight=650, panel=True)
+            canvas.text((SAFE, 200), detail, 38, TEXT, LEFT, panel=True)
             if t > 0.5:
                 canvas.inset(
                     slice_with_ring(scene, target, 380, BY_KEY["missed"].color),
@@ -592,6 +678,7 @@ def pill(canvas: Canvas, xy: tuple[int, int], text: str, color: Rgb, size: int =
     width = int(canvas.draw.textlength(text, font=font(size, 650))) + 44
     canvas.draw.rounded_rectangle((x, y, x + width, y + size + 24), 30, fill=(*color, 255))
     canvas.draw.text((x + 22, y + 10), text, fill=(14, 18, 26), font=font(size, 650))
+    canvas.boxes.append(Box(x, y, width, size + 24, len(text.split()), True))
     return x + width
 
 
@@ -622,10 +709,10 @@ def flip_demo(canvas: Canvas, scene: Scene, u: float) -> None:
     canvas.draw.rectangle((x - 3, y - 3, x + 363, y + height + 3), outline=border, width=6)
     verdict = "Upside down!" if turn < 0.5 else "Turned the right way"
     canvas.text((x - 80, 720), verdict, 44, border, 560, 650)
-    canvas.text((SAFE, 300), "118", 96, TEXT, 300, 700)
+    canvas.text((SAFE, 270), "118", 96, TEXT, 300, 700)
     canvas.text((SAFE, 420), "scans rejected", 36, MUTED, 560)
-    canvas.text((SAFE, 520), "43", 96, TEXT, 300, 700)
-    canvas.text((SAFE, 640), "upside-down scans fixed", 36, MUTED, 600)
+    canvas.text((SAFE, 510), "43", 96, TEXT, 300, 700)
+    canvas.text((SAFE, 650), "upside-down scans fixed", 36, MUTED, 600)
     canvas.text((1220, 380), "Illustration: a CAD-PE slice turned upside down.", 30, MUTED, 600)
     del caught
 
@@ -633,8 +720,8 @@ def flip_demo(canvas: Canvas, scene: Scene, u: float) -> None:
 def crop_demo(canvas: Canvas, scene: Scene, u: float) -> None:
     """Stage 3: a box closes in on the lungs; the crop becomes a 384 x 384 image."""
     index = scene.ct.shape[2] // 2
-    side = 520
-    canvas.image.paste(slice_image(scene, index, side), (360, 290))
+    side, left, top = 520, 700, 290
+    canvas.image.paste(slice_image(scene, index, side), (left, top))
     lungs = scene.lungs[:, :, index].T
     rows, cols = np.nonzero(lungs)
     shape = lungs.shape[0]
@@ -643,32 +730,42 @@ def crop_demo(canvas: Canvas, scene: Scene, u: float) -> None:
     k = ease(part(u, 0.1, 0.6))
     box = [(a + (b - a) * k) * side / shape for a, b in zip(full, target, strict=True)]
     canvas.draw.rectangle(
-        (360 + box[0], 290 + box[1], 360 + box[2], 290 + box[3]), outline=(255, 235, 60), width=6
+        (left + box[0], top + box[1], left + box[2], top + box[3]), outline=(255, 235, 60), width=6
     )
     if u > 0.6:
         crop = slice_image(scene, index, 384).crop((0, 0, 384, 384))
-        canvas.image.paste(crop, (1160, 330))
-        canvas.text((1160, 730), "384 × 384 crop", 38, TEXT, 420, 650)  # noqa: RUF001
-    canvas.text((SAFE, 300), "Lungs found,", 44, TEXT, 260, 650)
-    canvas.text((SAFE, 360), "scan cropped", 44, TEXT, 260, 650)
-    canvas.text((SAFE, 470), "Zarr + Parquet", 34, MUTED, 260)
+        canvas.image.paste(crop, (1340, 330))
+        canvas.text((1340, 730), "384 × 384 crop", 38, TEXT, 420, 650)  # noqa: RUF001
+    canvas.text((SAFE, 300), "Lungs found, scan cropped", 44, TEXT, 560, 650)
+    canvas.text((SAFE, 470), "Zarr + Parquet", 34, MUTED, 560)
 
 
 def network_demo(canvas: Canvas, scene: Scene, u: float) -> None:
-    """Stage 4: a 3D patch travels through a U-Net drawn as blocks."""
-    heights = (300, 240, 180, 130, 90, 130, 180, 240, 300)
-    x0 = 330
+    """Stage 4: a patch of a real slice goes into a U-Net drawn as blocks; a clot map comes out."""
+    target = max(scene.clots, key=lambda c: c.volume_ml)
+    side, top = 300, 330
+    canvas.image.paste(crop_around(scene, target, side), (SAFE, top))
+    canvas.draw.rectangle(
+        (SAFE - 3, top - 3, SAFE + side + 3, top + side + 3), outline=(255, 235, 60), width=5
+    )
+    canvas.text((SAFE, top + side + 14), "Patch in", 34, TEXT, side, 650)
+    heights = (260, 210, 160, 115, 85, 115, 160, 210, 260)
+    x0 = SAFE + side + 70
     for k, h in enumerate(heights):
-        x = x0 + k * 130
-        lit = u * len(heights) > k
+        x = x0 + k * 92
+        lit = u * (len(heights) + 2) > k
         color = (*ARTERIES.color, 255) if lit else (*PANEL, 255)
-        canvas.draw.rounded_rectangle((x, 540 - h // 2, x + 70, 540 + h // 2), 10, fill=color)
-    px = int(x0 - 160 + ease(u) * (len(heights) * 130 + 160))
-    index = scene.ct.shape[2] // 2
-    patch = slice_image(scene, index, 400).crop((120, 120, 220, 220)).resize((110, 110))
-    canvas.image.paste(patch, (px, 485))
-    canvas.draw.rectangle((px, 485, px + 110, 595), outline=(255, 235, 60), width=4)
-    canvas.text((SAFE, 760), "Patches of the 3D scan go in. A clot map comes out.", 36, MUTED, 1700)
+        canvas.draw.rounded_rectangle((x, 480 - h // 2, x + 54, 480 + h // 2), 10, fill=color)
+    out_x = x0 + len(heights) * 92 + 50
+    if u > 0.55:
+        shown = crop_around(scene, target, side)
+        marked = crop_around(scene, target, side, marks=True)
+        shown = Image.blend(shown, marked, ease(part(u, 0.55, 0.85)))
+        canvas.image.paste(shown, (out_x, top))
+        canvas.draw.rectangle(
+            (out_x - 3, top - 3, out_x + side + 3, top + side + 3), outline=TEXT, width=3
+        )
+        canvas.text((out_x, top + side + 14), "Clot map out", 34, TEXT, side, 650)
 
 
 def map_demo(canvas: Canvas, scene: Scene, u: float) -> None:
@@ -688,7 +785,7 @@ def map_demo(canvas: Canvas, scene: Scene, u: float) -> None:
 
 def web_demo(canvas: Canvas, frame3d: Frame, u: float) -> None:
     """Stage 6: a browser window with the interactive demo."""
-    x, y, w, h = 420, 270, 1080, 540
+    x, y, w, h = 420, 270, 1080, 450
     canvas.draw.rounded_rectangle(
         (x, y, x + w, y + h), 18, fill=(*PANEL, 255), outline=MUTED, width=3
     )
@@ -696,7 +793,11 @@ def web_demo(canvas: Canvas, frame3d: Frame, u: float) -> None:
     canvas.draw.text(
         (x + 24, y + 6), "alexand33r.github.io/ctpa-triage/demo", fill=MUTED, font=font(26)
     )
-    view = Image.fromarray(frame3d).resize((w - 8, h - 56))
+    full = Image.fromarray(frame3d)
+    wanted = (w - 8) / (h - 56)
+    rows = int(full.width / wanted)
+    margin = max(0, (full.height - rows) // 2)
+    view = full.crop((0, margin, full.width, margin + rows)).resize((w - 8, h - 56))
     canvas.image.paste(view, (x + 4, y + 52))
     for k, word in enumerate(("Tests", "CI", "Model card", "Weights")):
         if u > 0.15 + 0.2 * k:
@@ -728,6 +829,7 @@ def how_it_works(scene: Scene, frame3d: Callable[[], Frame]) -> Shot:
             )
             if k == active:
                 canvas.draw.rounded_rectangle((x - 5, 125, x + 273, 205), 18, outline=TEXT, width=3)
+        canvas.text((SAFE, 214), "Example images: CAD-PE scan", 30, MUTED, 700)
         if active == 0:
             thumbnail_strip(canvas, scene, u)
         elif active == 1:

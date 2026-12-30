@@ -43,33 +43,37 @@ def probe_seconds(path: Path, ffprobe: str = "ffprobe") -> float:
         raise FilmError(f"cannot read the length of {path.name} ({type(error).__name__})") from None
 
 
-def add_music(
-    silent: Path, music: Path, output: Path, music_seconds: float, ffmpeg: str = "ffmpeg"
-) -> None:
-    """Mix ``music`` under the silent film at about -20 LUFS with a fade in and a fade out.
+CROSSFADE = 4.0
 
-    The fade out ends with the music, or with the film if that is shorter.
+
+def add_music(
+    silent: Path,
+    music: Path,
+    output: Path,
+    music_seconds: float,
+    film_seconds: float,
+    ffmpeg: str = "ffmpeg",
+) -> None:
+    """Mix ``music`` under the whole film at about -20 LUFS with a fade in and a fade out.
+
+    The film is never cut. If the music is shorter, it is played twice with a crossfade, and the
+    sound ends with the film.
     """
-    start = max(0.0, music_seconds - FADE_OUT)
-    chain = (
-        f"loudnorm=I={TARGET_LUFS}:TP=-2:LRA=11,afade=t=in:st=0:d={FADE_IN},"
-        f"afade=t=out:st={start:.2f}:d={FADE_OUT}"
+    loops = film_seconds > music_seconds - FADE_OUT
+    tail = (
+        "loudnorm=I={lufs}:TP=-2:LRA=11,afade=t=in:st=0:d={fin},afade=t=out:st={out:.2f}:d={fout}"
     )
+    tail = tail.format(
+        lufs=TARGET_LUFS, fin=FADE_IN, out=max(0.0, film_seconds - FADE_OUT), fout=FADE_OUT
+    )
+    inputs = ["-i", str(silent), "-i", str(music), *(["-i", str(music)] if loops else [])]
+    graph = f"[1:a][2:a]acrossfade=d={CROSSFADE},{tail}[a]" if loops else f"[1:a]{tail}[a]"
     run_ffmpeg(
         [
-            *(
-                "-i",
-                str(silent),
-                "-i",
-                str(music),
-                "-filter:a",
-                chain,
-                "-map",
-                "0:v",
-                "-map",
-                "1:a",
-            ),
-            *("-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", str(output)),
+            *inputs,
+            *("-filter_complex", graph, "-map", "0:v", "-map", "[a]"),
+            *("-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-t", f"{film_seconds:.2f}"),
+            str(output),
         ],
         ffmpeg,
     )
