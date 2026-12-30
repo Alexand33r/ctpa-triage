@@ -14,6 +14,8 @@ import typer
 from pydantic import ValidationError
 
 from ctpa_triage import __version__
+from ctpa_triage.clot.anatomy import build_report as build_anatomy_report
+from ctpa_triage.clot.anatomy import run_comparison
 from ctpa_triage.clot.data import ClotDataError, mask_filename
 from ctpa_triage.clot.export import OPERATING_FP_PER_SCAN, export_cases
 from ctpa_triage.clot.run import (
@@ -26,6 +28,7 @@ from ctpa_triage.clot.run import (
     train_one,
 )
 from ctpa_triage.clot.train import TrainConfig
+from ctpa_triage.clot.vessels import VesselError, segment_all
 from ctpa_triage.demo.nrrd import NrrdError, read_labels, read_nrrd
 from ctpa_triage.demo.page import StudyEntry, build_page
 from ctpa_triage.demo.stages import render_stages, save_stages
@@ -618,6 +621,40 @@ def clot_prepare_command() -> None:
     except (ClotDataError, NrrdError) as error:
         raise _fail(str(error)) from None
     typer.echo(f"scans: {summary['scans']}, clots lost in resampling: {summary['lost_clots']}")
+
+
+@clot_app.command("vessels")
+def clot_vessels_command(
+    executable: Annotated[
+        Path | None,
+        typer.Option(help="TotalSegmentator command. Default: <data_dir>/tools/ts/bin/..."),
+    ] = None,
+) -> None:
+    """Segment the lung vessels of every prepared scan (resumable; skips finished scans)."""
+    settings = _settings()
+    derived = Derived(settings.data_dir)
+    program = executable or settings.data_dir / "tools" / "ts" / "bin" / "TotalSegmentator"
+    try:
+        ran = segment_all(derived.prep, derived.root / "vessels", program, _echo_line)
+    except (VesselError, ClotDataError, OSError) as error:
+        raise _fail(str(error)) from None
+    typer.echo(f"segmented {ran} scans")
+
+
+@clot_app.command("anatomy")
+def clot_anatomy_command(
+    out: Annotated[Path, typer.Option(help="Markdown file to write.")] = Path(
+        "docs/clot-anatomy.md"
+    ),
+) -> None:
+    """Score the anatomy filter on all folds and write the paired comparison."""
+    derived = Derived(_settings().data_dir)
+    try:
+        path = run_comparison(derived.root, derived.prep, derived.pred, derived.folds)
+    except (ClotDataError, OSError) as error:
+        raise _fail(f"cannot compare ({type(error).__name__})") from None
+    out.write_text(build_anatomy_report(json.loads(path.read_text())))
+    typer.echo(f"wrote {out}")
 
 
 @clot_app.command("train")
