@@ -304,3 +304,14 @@ def test_cli_demo_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.delenv("CTPA_DATA_DIR")
     assert runner.invoke(app, ["demo", "build"]).exit_code == 1
     assert runner.invoke(app, ["demo", "video"]).exit_code == 1
+
+
+def test_plural_and_counts_wording() -> None:
+    from ctpa_triage.demo.page import plural
+
+    assert plural(1, "region") == "1 region"
+    assert plural(0, "clot") == "0 clots"
+    assert plural(13, "clot") == "13 clots"
+    page = build_page(entries())
+    assert "89 of the 91" in page
+    assert "weights CC BY 4.0" not in page
