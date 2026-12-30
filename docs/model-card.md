@@ -19,12 +19,19 @@ clot 0.52 ± 0.11 at 1 false positive per scan, 0.56 ± 0.11 at 2 and 0.62 ± 0.
 Large clots are found far more often than small ones, central more often than peripheral.
 The outline overlap (Dice) of detected clots is low, 0.14 ± 0.07.
 
+## Operating point in the demo
+The demo shows model regions at the score threshold that allows 1 false positive per scan, set
+on the other four folds (about 0.51). The numbers on the page are therefore lower than the
+all-candidates view an earlier version showed.
+
 ## Limits
 - Every scan has emboli, so false alarm rates on scans without PE are unknown.
 - One scanner family mix from one dataset; no external validation.
 - Resampling to 1.5 mm loses the smallest clots; five of 317 vanished.
 - Outlines are loose. The model locates candidates; it does not measure clots.
 - No viewer finding in this repository is a clinical statement.
+- A comparison with nnU-Net was not run: its default plan costs about 9.5 s per iteration on
+  Apple MPS (ADR 0005 addendum).
 
 ## Weights
 Published on the GitHub Release `clot-weights-v1` with CAD-PE attribution. Load with
