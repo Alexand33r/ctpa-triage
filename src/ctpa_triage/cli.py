@@ -18,7 +18,13 @@ from ctpa_triage.clot.anatomy import build_report as build_anatomy_report
 from ctpa_triage.clot.anatomy import run_comparison
 from ctpa_triage.clot.data import ClotDataError, mask_filename, read_folds
 from ctpa_triage.clot.export import OPERATING_FP_PER_SCAN, export_cases
-from ctpa_triage.clot.headline import OPERATING_FP, compute, load_results, select_cases
+from ctpa_triage.clot.headline import (
+    OPERATING_FP,
+    Headline,
+    compute,
+    load_results,
+    select_cases,
+)
 from ctpa_triage.clot.run import (
     METHODS,
     Derived,
@@ -523,6 +529,14 @@ def _check_cases(cases: list[str]) -> None:
         raise _fail("A --case must be 1 to 8 lowercase letters or digits.")
 
 
+def _headline(derived: Derived) -> Headline | None:
+    """Return the numbers of the page from the result files, or ``None`` when there are none."""
+    if not derived.results.is_dir():
+        return None
+    thresholds = validation_thresholds(derived, OPERATING_FP)
+    return compute(load_results(derived.results), read_folds(derived.folds), thresholds)
+
+
 @demo_app.command("build")
 def demo_build_command(
     case: Annotated[
@@ -530,6 +544,7 @@ def demo_build_command(
         typer.Option(help="CAD-PE case to render, such as 001. Repeatable. Default: 001 003 005."),
     ] = None,
     out: Annotated[Path, typer.Option(help="Output directory of the page.")] = DEMO_DIR,
+    version: Annotated[str, typer.Option(help="Result version to quote: v1 or v2.")] = "v2",
 ) -> None:
     """Render the preprocessing stages of CAD-PE cases and write the static demo page.
 
@@ -559,7 +574,10 @@ def demo_build_command(
     out.mkdir(parents=True, exist_ok=True)
     findings_path = out / "3d" / "findings.json"
     findings = json.loads(findings_path.read_text()) if findings_path.is_file() else None
-    (out / "index.html").write_text(build_page(entries, findings))
+    head = _headline(Derived(settings.data_dir, version))
+    if head is None:
+        typer.echo("no result files found: the page is written without the result charts")
+    (out / "index.html").write_text(build_page(entries, findings, head))
     typer.echo(f"wrote {out / 'index.html'}")
 
 

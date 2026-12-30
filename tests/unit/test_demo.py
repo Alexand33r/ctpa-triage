@@ -12,7 +12,8 @@ from typer.testing import CliRunner
 
 from ctpa_triage import cli as cli_module
 from ctpa_triage.cli import app
-from ctpa_triage.demo.content import STAGES
+from ctpa_triage.clot.headline import GRID, ClotOutcome, Headline
+from ctpa_triage.demo.content import HOW_BUILT, REPO, STAGES
 from ctpa_triage.demo.nrrd import NrrdError, NrrdVolume, read_nrrd
 from ctpa_triage.demo.page import StudyEntry, build_page
 from ctpa_triage.demo.stages import (
@@ -159,16 +160,60 @@ def entries() -> list[StudyEntry]:
     return [StudyEntry("001", "ok", 100, 288, 240), StudyEntry("e<1>", "narrow", 5, 10, 8)]
 
 
-def test_page_has_stages_aggregates_and_attribution() -> None:
-    page = build_page(entries())
-    for _, title, _ in STAGES:
-        assert title in page
-    assert 'src="img/001/final.png"' in page
+def synthetic_head() -> Headline:
+    clots = [
+        ClotOutcome(f"{i // 3:03d}", 50.0 * (i + 1) ** 1.5, i % 2 == 0, i % 3 != 0)
+        for i in range(30)
+    ]
+    curve = np.linspace(0.2, 0.9, GRID.size)
+    return Headline(clots, 12, 10, 300.0, 3000.0, [curve - 0.05, curve, curve + 0.05])
+
+
+def finding(case_id: str, *, alarms: bool = True) -> dict[str, object]:
+    item: dict[str, object] = {
+        "case_id": case_id,
+        "reference_clots": 2,
+        "reference_volume_ml": 1.5,
+        "reference_found": 1,
+        "reference_central": 1,
+        "vessels": True,
+        "clots": [
+            {"id": 1, "outcome": "found", "volume_ml": 1.0, "central": True, "centre": [1, 2, 3]},
+        ],
+    }
+    if alarms:
+        item["false_alarms"] = [{"id": 1, "volume_ml": 0.2, "centre": [3, 2, 1]}]
+    return item
+
+
+def test_page_has_aggregates_attribution_and_no_external_request() -> None:
+    page = build_page(
+        entries()[::-1], [finding("001"), finding("003", alarms=False)], synthetic_head()
+    )
+    assert 'src="img/e&lt;1&gt;/final.png"' in page
     assert "e&lt;1&gt;" in page
     assert "<1>" not in page
     for text in ("7,161", "6,854", "0.65 (0.62 to 0.68)", "CC BY", "10.21227/9bw7-6823"):
         assert text in page
-    assert "<script" not in page
+    for text in ("found 20 of 30 clots", "1.2 false alarms", "What it cannot do", "89 of the 91"):
+        assert text in page
+    for item in HOW_BUILT:
+        assert f'id="panel-{item[0]}"' in page
+        assert f"{REPO}{item[7]}" in page
+    assert page.count('<svg class="chart"') == 3
+    assert "A separate result" in page
+    assert "Doctor marked it and the model found it" in page
+    assert "False alarm" in page
+    assert 'src="http' not in page
+    assert 'href="http' in page
+
+
+def test_page_without_results_findings_or_studies() -> None:
+    page = build_page([])
+    assert "A separate result" not in page
+    assert "niivue.umd.js" not in page
+    assert 'id="step-slider"' not in page
+    assert "What it cannot do" in page
 
 
 class FakeStdin:
@@ -267,8 +312,15 @@ def test_cli_build_and_video(
     assert built.exit_code == 0
     assert "001: ok" in built.output
     page = (tmp_path / "docs" / "demo" / "index.html").read_text()
-    assert "CAD-PE case 003" in page
+    assert "CAD-PE case 001" in page
     assert (tmp_path / "docs" / "demo" / "img" / "001" / "final.png").is_file()
+    assert "no result files found" in built.output
+    monkeypatch.setattr(cli_module, "_headline", lambda _derived: synthetic_head())
+    with_results = runner.invoke(app, ["demo", "build", "--case", "001"])
+    assert "no result files found" not in with_results.output
+    assert "found 20 of 30 clots" in (tmp_path / "docs" / "demo" / "index.html").read_text()
+    monkeypatch.undo()
+    configure(tmp_path, monkeypatch)
 
     seen: list[tuple[Path, list[str], Path]] = []
 
@@ -312,6 +364,28 @@ def test_plural_and_counts_wording() -> None:
     assert plural(1, "region") == "1 region"
     assert plural(0, "clot") == "0 clots"
     assert plural(13, "clot") == "13 clots"
-    page = build_page(entries())
+    page = build_page(entries(), None, synthetic_head())
     assert "89 of the 91" in page
     assert "weights CC BY 4.0" not in page
+
+
+def test_headline_text_uses_whole_numbers() -> None:
+    from ctpa_triage.demo.charts import headline_text
+
+    text = headline_text(synthetic_head())
+    assert text["lead"].startswith("The model found 20 of 30 clots")
+    assert "1.2 false alarms per scan" in text["lead"]
+
+
+def test_cli_headline_from_results(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ctpa_triage.clot.run import Derived
+
+    derived = Derived(tmp_path)
+    assert cli_module._headline(derived) is None
+    derived.results.mkdir(parents=True)
+    head = synthetic_head()
+    monkeypatch.setattr(cli_module, "load_results", lambda _path: [])
+    monkeypatch.setattr(cli_module, "read_folds", lambda _path: {})
+    monkeypatch.setattr(cli_module, "validation_thresholds", lambda _d, _fp: {})
+    monkeypatch.setattr(cli_module, "compute", lambda _r, _f, _t: head)
+    assert cli_module._headline(derived) is head
