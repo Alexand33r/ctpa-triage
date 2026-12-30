@@ -81,8 +81,17 @@ clots, one label per clot instance (each label is a single 26-connected componen
   the other four folds, so the scan's own fold plays no part in choosing it. Candidates below it
   are not drawn and not counted in the findings.
 - Vessel tree. The demo adds pulmonary arteries and veins from TotalSegmentator's `lung_vessels`
-  task, an openly available task (repository license Apache-2.0 checked on GitHub, weights
-  CC BY 4.0 on Zenodo record 7064718). It runs from a separate environment on the 1.5 mm crops
+  task. Correction 2026-12-30: an earlier version of this addendum credited Zenodo record
+  7064718 with CC BY 4.0. That record is the old Task 258 model (`lung_vessels_LEGACY`, no
+  artery/vein split) and is not what the demo uses. The demo uses the current task, which loads
+  Dataset117 (`lung_airways_arteries_veins_282subj`) and the 3 mm `total` model
+  (`Dataset297`) for cropping, downloaded from the GitHub release `v2.5.0-weights`
+  (seen in the package source and the run log). The README lists the task under "Openly
+  available for any usage (Apache-2.0 license)"; the repository license is Apache-2.0 (GitHub
+  API). No separate weights license is stated, so the credit says Apache-2.0 as the README does.
+  Papers to cite, as the README asks: Wasserthal et al., Radiology: Artificial Intelligence
+  2023 (doi 10.1148/ryai.230024); the lung-vessel dataset paper (Scientific Data,
+  doi 10.1038/s41597-025-06074-6) and arXiv 2404.03010. It runs from a separate environment on the 1.5 mm crops
   and is used for display only: the clot model never sees it.
 - nnU-Net comparison: not run. The default nnU-Net v2 `3d_fullres` plan for these scans (patch
   112 x 160 x 128, batch 2, 32 to 320 channels) was benchmarked on Apple MPS at about 9.5 s per

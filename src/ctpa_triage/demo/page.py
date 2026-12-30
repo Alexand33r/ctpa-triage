@@ -52,6 +52,11 @@ ORDER_NOTE = (
 DIAGRAM_STEPS = ("Archive", "Preprocess", "Store", "Frozen encoder", "Linear probe")
 
 
+def plural(count: int, noun: str) -> str:
+    """Return ``count`` with ``noun`` in the right number: ``1 region``, ``2 regions``."""
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
 @dataclass(frozen=True)
 class StudyEntry:
     """One rendered study: its id, mask status and slice facts."""
@@ -161,9 +166,9 @@ scans the model never saw in training: the radiologist's markings next to the mo
 RSPECT research data are shown, because its license forbids it.</p>
 {viewer}
 <h2>How well does it find clots?</h2>
-<p>Share of marked clots the model finds, mean over 5 cross-validation folds. All 91 scans
-contain clots, so this measures localization, not triage. A simple intensity rule finds
-{LOCALIZATION_RULE:.2f} at these false alarm rates.</p>
+<p>Share of marked clots the model finds, mean over 5 cross-validation folds. 89 of the 91
+scans contain clots (two have empty masks), so this measures localization, not triage. A simple
+intensity rule finds {LOCALIZATION_RULE:.2f} at these false alarm rates.</p>
 {localization}
 <h3>Which clots are found (at 2 false positives per scan)</h3>{groups}
 <p>Large and central clots are found reliably. Small and peripheral ones are the weak spot.
@@ -184,7 +189,8 @@ card</a>.</p>
 <li>One dataset, no external validation.</li>
 <li>Outlines are loose: the model locates clots, it does not measure them.</li></ul>
 <footer>{escape(ATTRIBUTION)} 3D viewer: niivue (BSD-2-Clause).
-Vessel tree: TotalSegmentator lung_vessels (code Apache-2.0, weights CC BY 4.0, Wasserthal et al.).
+Vessel tree: TotalSegmentator lung_vessels (Apache-2.0; Wasserthal et al., Radiology: AI 2023;
+Dataset117 weights from the project's GitHub release).
 </footer>{extra}
 </body></html>
 """
@@ -271,11 +277,11 @@ def viewer_section(findings: list[dict[str, object]]) -> str:
         f'<p class="findings" data-case="{escape(str(item["case_id"]))}" '
         f'data-vessels="{int(bool(item.get("vessels")))}" hidden>'
         f"<b>Findings (research only, computed from the masks):</b><br>"
-        f"Radiologist: {item['reference_clots']} clots, {item['reference_volume_ml']} ml in "
-        f"total, {item['reference_central']} central and "
+        f"Radiologist: {plural(int(str(item['reference_clots'])), 'clot')}, "
+        f"{item['reference_volume_ml']} ml in total, {item['reference_central']} central and "
         f"{int(str(item['reference_clots'])) - int(str(item['reference_central']))} "
         f"peripheral.<br>Model at {item['operating_fp_per_scan']} false positive per scan: "
-        f"{item['model_clots']} regions, {item['model_volume_ml']} ml, "
+        f"{plural(int(str(item['model_clots'])), 'region')}, {item['model_volume_ml']} ml, "
         f"{item['model_central']} central, overlapping {item['reference_found']} of the "
         f"{item['reference_clots']} marked clots.</p>"
         for item in findings

@@ -172,7 +172,7 @@ def _numbers_frame() -> Frame:
         draw.rectangle((520, y + 4, 520 + int(600 * value), y + 32), fill=ACCENT)
         draw.text((530 + int(600 * value), y), f"{value:.2f}", fill=TEXT, font=_font(28))
     note = (
-        "Share of marked clots found, mean over 5 folds. All scans contain clots: "
+        "Share of marked clots found, mean over 5 folds. 89 of 91 scans contain clots: "
         "localization, not triage. Research use only."
     )
     for index, line in enumerate(_wrap(draw, note, _font(24), WIDTH - 160)):

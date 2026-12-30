@@ -43,7 +43,10 @@ Code Apache-2.0. CAD-PE data CC BY. MONAI, MLflow, PyTorch, nibabel and the niiv
 
 ## Demo vessel tree
 The demo shows the pulmonary arteries and veins of three scans, computed with TotalSegmentator's
-`lung_vessels` task (an openly available task: code Apache-2.0, weights CC BY 4.0, Zenodo record
-7064718; Wasserthal et al.). It runs from a separate environment on the 1.5 mm crops and is not
+`lung_vessels` task (listed by the TotalSegmentator README as openly available for any usage under Apache-2.0; its
+weights, Dataset117 and the 3 mm `total` model used for cropping, were downloaded from the
+project's GitHub release `v2.5.0-weights`; the README states no separate weights license).
+Cite: Wasserthal et al., Radiology: AI 2023, doi 10.1148/ryai.230024; doi
+10.1038/s41597-025-06074-6; arXiv 2404.03010. It runs from a separate environment on the 1.5 mm crops and is not
 part of the clot model. The demo findings count central and peripheral clots from the masks
 (centroid within half of the lung crop's half-extent of its centre) and are labelled research only.
