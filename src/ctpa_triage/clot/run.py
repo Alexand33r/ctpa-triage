@@ -143,7 +143,10 @@ def evaluate_fold(
     for case_id in scans:
         prepared = load_prepared(derived.prep, case_id)
         if model is not None:
+            # Round to the stored precision first, so the headline, the anatomy filter and the
+            # export all read exactly the same numbers.
             logits = predict(model, prepared.image, device, config.patch, config.overlap)
+            logits = logits.astype(np.float16).astype(np.float32)
             pred_dir.mkdir(parents=True, exist_ok=True)
             np.savez_compressed(pred_dir / f"{case_id}.npz", logit=logits.astype(np.float16))
             candidates = find_candidates(logits)
