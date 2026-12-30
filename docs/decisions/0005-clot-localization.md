@@ -99,3 +99,30 @@ clots, one label per clot instance (each label is a single 26-connected componen
   take about 33 hours, and the default 250-epoch trainer 25 times that. A shrunken network would
   no longer be nnU-Net. The comparison needs a CUDA machine and is left open; the U-Net result
   stands alone. Small and peripheral clots remain the weak spot (0.28 and 0.34).
+
+## Addendum 2026-12-30 (protocol written before any result): anatomy filter
+
+Hypothesis. A pulmonary embolus can only sit inside a pulmonary artery, so model candidates far
+from every lung artery are false alarms. Down-weighting them should raise the sensitivity at
+1 false positive per scan without retraining.
+
+Rule, fixed here. For each model candidate (connected component above 0.2, as in decision 4)
+take the smallest distance in mm from any of its voxels to the lung-artery mask, using a
+Euclidean distance transform on the 1.5 mm grid. The artery mask is TotalSegmentator's
+`lung_arteries` from the `lung_vessels` task, run once on all 91 scans. A clot can make the
+artery segmentation stop early, so a candidate within a margin M of the mask keeps its score.
+A candidate farther than M gets its score multiplied by a weight w. Nothing else changes:
+same folds, same candidate and Dice code, same FROC code, no retraining.
+
+Parameters and how they are chosen. M in {0, 3, 6, 9, 12, 18} mm and w in {0, 0.25, 0.5}
+(18 settings; M = 0 with w = 1 would be the unfiltered baseline and is reported as such). For
+test fold k, the setting is the one with the highest sensitivity at 1 false positive per scan
+on the pooled results of the other four folds only (ties: the larger M, then the larger w, so
+the weaker filter wins). Fold k's own scans take no part in the choice.
+
+Primary metric. Sensitivity at 1 false positive per scan, per test fold, computed exactly as in
+`docs/clot-results.md`. Reported: the old and new value per fold, the paired per-fold
+difference, its mean and the number of folds that improve. Secondary: sensitivity at 2 and 4,
+Dice, and the small and peripheral subgroups. The filter is kept only if the mean paired
+difference in the primary metric is positive. If it is not, the result is reported anyway in one
+paragraph and the demo keeps the unfiltered model. No other tuning is allowed.
