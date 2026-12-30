@@ -183,7 +183,9 @@ card</a>.</p>
 <ul><li>Every localization scan contains clots, so false alarms on healthy scans are unknown.</li>
 <li>One dataset, no external validation.</li>
 <li>Outlines are loose: the model locates clots, it does not measure them.</li></ul>
-<footer>{escape(ATTRIBUTION)} 3D viewer: niivue (BSD-2-Clause).</footer>{extra}
+<footer>{escape(ATTRIBUTION)} 3D viewer: niivue (BSD-2-Clause).
+Vessel tree: TotalSegmentator lung_vessels (code Apache-2.0, weights CC BY 4.0, Wasserthal et al.).
+</footer>{extra}
 </body></html>
 """
 
@@ -194,6 +196,7 @@ VIEWER_STYLE = """
 .viewer button{font:inherit;font-size:1rem;padding:.5rem .9rem;border:1px solid #57606a;
 background:#fff;color:#1b1f24;border-radius:6px;cursor:pointer;min-height:44px}
 .viewer button[aria-pressed=true]{background:#0969da;border-color:#0969da;color:#fff}
+.viewer label[hidden]{display:none}
 .viewer label{display:inline-flex;gap:.4rem;align-items:center;font-size:1rem;color:#1b1f24;
 min-height:44px}
 .viewer input{width:1.2rem;height:1.2rem}
@@ -205,44 +208,53 @@ min-height:44px}
 """
 
 VIEWER_SCRIPT = """
-const colors={truth:'green',model:'red'};
-let nv=null,current=null,mode='3d';
 const view=document.getElementById('viewer');
-function opacityOf(index){
-  const box=view.querySelector('input[data-layer="'+index+'"]');
-  return box.checked?(index===0?1:0.9):0;
-}
+const LAYERS=[
+  {key:'ct',file:'ct',color:'gray',opacity:1,vessels:false},
+  {key:'arteries',file:'lung_arteries',color:'blue',opacity:0.45,vessels:true},
+  {key:'veins',file:'lung_veins',color:'violet',opacity:0.3,vessels:true},
+  {key:'truth',file:'truth',color:'green',opacity:0.95,vessels:false},
+  {key:'model',file:'model',color:'red',opacity:0.95,vessels:false}];
+let nv=null,active=[],hasVessels=false,mode='3d';
+function box(key){return view.querySelector('input[data-layer="'+key+'"]');}
 function applyLayers(){
-  [0,1,2].forEach(function(i){if(nv.volumes[i])nv.setOpacity(i,opacityOf(i));});
+  active.forEach(function(layer,index){
+    nv.setOpacity(index,box(layer.key).checked?layer.opacity:0);});
 }
 function setMode(next){
   mode=next;
   view.querySelectorAll('[data-mode]').forEach(function(b){
     b.setAttribute('aria-pressed',String(b.dataset.mode===next));});
+  box('ct').checked=!(next==='3d'&&hasVessels);
+  applyLayers();
   nv.setSliceType(next==='3d'?nv.sliceTypeRender:nv.sliceTypeMultiplanar);
   if(next==='3d'){nv.setRenderAzimuthElevation(200,15);}
 }
 async function showCase(id){
-  current=id;
+  const item=view.querySelector('.findings[data-case="'+id+'"]');
+  hasVessels=item.dataset.vessels==='1';
   view.querySelectorAll('[data-case]').forEach(function(b){
-    b.setAttribute('aria-pressed',String(b.dataset.case===id));});
+    if(b.tagName==='BUTTON')b.setAttribute('aria-pressed',String(b.dataset.case===id));});
   view.querySelectorAll('.findings').forEach(function(p){p.hidden=p.dataset.case!==id;});
-  await nv.loadVolumes([
-    {url:'3d/'+id+'/ct.nii.gz',colormap:'gray',opacity:1,cal_min:60,cal_max:200},
-    {url:'3d/'+id+'/truth.nii.gz',colormap:'green',opacity:0.9},
-    {url:'3d/'+id+'/model.nii.gz',colormap:'red',opacity:0.9}]);
-  applyLayers();setMode(mode);
+  view.querySelectorAll('.vessel-only').forEach(function(l){l.hidden=!hasVessels;});
+  active=LAYERS.filter(function(l){return hasVessels||!l.vessels;});
+  const volumes=active.map(function(l){
+    const v={url:'3d/'+id+'/'+l.file+'.nii.gz',colormap:l.color,opacity:l.opacity};
+    if(l.key==='ct'){v.cal_min=60;v.cal_max=200;}
+    return v;});
+  await nv.loadVolumes(volumes);
+  setMode(mode);
 }
 async function start(){
   nv=new niivue.Niivue({backColor:[0,0,0,1],show3Dcrosshair:false,isOrientCube:true});
   await nv.attachToCanvas(view.querySelector('canvas'));
-  view.querySelectorAll('[data-case]').forEach(function(b){
+  view.querySelectorAll('button[data-case]').forEach(function(b){
     b.addEventListener('click',function(){showCase(b.dataset.case);});});
   view.querySelectorAll('[data-mode]').forEach(function(b){
     b.addEventListener('click',function(){setMode(b.dataset.mode);});});
   view.querySelectorAll('input[data-layer]').forEach(function(i){
     i.addEventListener('change',applyLayers);});
-  await showCase(view.querySelector('[data-case]').dataset.case);
+  await showCase(view.querySelector('button[data-case]').dataset.case);
 }
 start();
 """
@@ -256,12 +268,16 @@ def viewer_section(findings: list[dict[str, object]]) -> str:
         for item in findings
     )
     panels = "".join(
-        f'<p class="findings" data-case="{escape(str(item["case_id"]))}" hidden>'
-        f"<b>Findings (research only, computed from the masks):</b> the radiologist marked "
-        f"{item['reference_clots']} clots, {item['reference_volume_ml']} ml in total. At the "
-        f"operating point of {item['operating_fp_per_scan']} false positive per scan the model "
-        f"flagged {item['model_clots']} regions, {item['model_volume_ml']} ml, and overlapped "
-        f"{item['reference_found']} of the {item['reference_clots']} marked clots.</p>"
+        f'<p class="findings" data-case="{escape(str(item["case_id"]))}" '
+        f'data-vessels="{int(bool(item.get("vessels")))}" hidden>'
+        f"<b>Findings (research only, computed from the masks):</b><br>"
+        f"Radiologist: {item['reference_clots']} clots, {item['reference_volume_ml']} ml in "
+        f"total, {item['reference_central']} central and "
+        f"{int(str(item['reference_clots'])) - int(str(item['reference_central']))} "
+        f"peripheral.<br>Model at {item['operating_fp_per_scan']} false positive per scan: "
+        f"{item['model_clots']} regions, {item['model_volume_ml']} ml, "
+        f"{item['model_central']} central, overlapping {item['reference_found']} of the "
+        f"{item['reference_clots']} marked clots.</p>"
         for item in findings
     )
     return (
@@ -271,14 +287,18 @@ def viewer_section(findings: list[dict[str, object]]) -> str:
         '<div class="group" role="group" aria-label="View">'
         '<button type="button" data-mode="3d" aria-pressed="true">3D view</button>'
         '<button type="button" data-mode="slices" aria-pressed="false">Slices</button></div></div>'
-        '<div class="bar"><label><input type="checkbox" data-layer="0" checked> Scan</label>'
-        '<label><input type="checkbox" data-layer="1" checked>'
+        '<div class="bar"><label><input type="checkbox" data-layer="ct" checked> Scan</label>'
+        '<label class="vessel-only"><input type="checkbox" data-layer="arteries" checked>'
+        '<span class="swatch" style="background:#0969da"></span> Pulmonary arteries</label>'
+        '<label class="vessel-only"><input type="checkbox" data-layer="veins" checked>'
+        '<span class="swatch" style="background:#d22ad2"></span> Pulmonary veins</label>'
+        '<label><input type="checkbox" data-layer="truth" checked>'
         '<span class="swatch" style="background:#2da44e"></span> Radiologist clots</label>'
-        '<label><input type="checkbox" data-layer="2" checked>'
+        '<label><input type="checkbox" data-layer="model" checked>'
         '<span class="swatch" style="background:#cf222e"></span> Model clots</label></div>'
         '<div class="stage3d"><canvas></canvas></div>'
         '<p class="hint">Drag to rotate, scroll to zoom. Each scan was held out when its model '
         "was trained (5-fold cross-validation). The model is shown at one false positive per "
-        "scan, a threshold chosen on the other folds.</p>"
+        "scan, a threshold chosen on the other folds. Vessels: TotalSegmentator (Apache-2.0).</p>"
         f"{panels}</section>"
     )

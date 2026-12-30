@@ -3,7 +3,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
@@ -401,3 +401,39 @@ def test_operating_threshold_ignores_the_scans_own_fold(tmp_path: Path) -> None:
         path.write_text(json.dumps({"fold": fold, "cases": [case("x", fp)]}))
     assert operating_threshold(derived, "a", 1) == pytest.approx(0.3)
     assert operating_threshold(derived, "b", 1) == pytest.approx(0.9)
+
+
+def test_export_vessels_copies_masks_and_flags_missing(tmp_path: Path) -> None:
+    import nibabel as nib
+
+    nifti: Any = nib.Nifti1Image
+
+    from ctpa_triage.clot.export import VESSEL_FILES, export_cases, export_vessels
+
+    seg = tmp_path / "seg_001"
+    seg.mkdir()
+    out = tmp_path / "out"
+    out.mkdir()
+    assert export_vessels(seg, out) is False
+    for name in VESSEL_FILES:
+        data = np.zeros((4, 4, 4), np.uint8)
+        data[1, 1, 1] = 7
+        nib.save(nifti(data, np.eye(4)), seg / f"{name}.nii.gz")
+    assert export_vessels(seg, out) is True
+    saved = nib.Nifti1Image.from_filename(out / "lung_veins.nii.gz")
+    assert int(np.asanyarray(saved.dataobj).max()) == 1
+
+    derived = Derived(tmp_path / "data")
+    write_prepared(derived.prep, ["001"])
+    derived.pred.mkdir(parents=True)
+    np.savez_compressed(derived.pred / "001.npz", probability=np.zeros((32, 32, 32), np.float16))
+    vessels = tmp_path / "vessels"
+    (vessels / "seg_001").mkdir(parents=True)
+    for name in VESSEL_FILES:
+        data = np.zeros((32, 32, 32), np.uint8)
+        nib.save(nifti(data, np.eye(4)), vessels / "seg_001" / f"{name}.nii.gz")
+    findings = export_cases(
+        derived.prep, derived.pred, ["001"], tmp_path / "e", lambda _c: 0.5, vessels
+    )
+    assert findings[0]["vessels"] is True
+    assert (tmp_path / "e" / "001" / "lung_arteries.nii.gz").is_file()

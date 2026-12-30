@@ -106,13 +106,13 @@ def evaluate_case(
         clot_ids,
         [hit_scores.get(clot) for clot in clot_ids],
         [volumes_mm3.get(clot, 0.0) for clot in clot_ids],
-        [_is_central(reference, clot) for clot in clot_ids],
+        [is_central(reference, clot) for clot in clot_ids],
         fp_scores,
         dice,
     )
 
 
-def _is_central(reference: NDArray[np.uint8], clot: int) -> bool:
+def is_central(reference: NDArray[np.uint8], clot: int) -> bool:
     """True when the clot centroid lies within half of the lung crop's half-extent of its centre.
 
     A clot that vanished in resampling has no centroid and counts as peripheral.

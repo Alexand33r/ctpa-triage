@@ -10,7 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ctpa_triage.clot.data import MODEL_MM, PreparedCase
-from ctpa_triage.clot.froc import CANDIDATE_THRESHOLD, find_candidates
+from ctpa_triage.clot.froc import CANDIDATE_THRESHOLD, find_candidates, is_central
 
 OPERATING_FP_PER_SCAN = 1
 
@@ -63,9 +63,31 @@ def export_case(
         "model_clots": int(model.max()),
         "model_volume_ml": round(float((model > 0).sum()) * voxel_ml, 1),
         "reference_found": found,
+        "reference_central": sum(is_central(case.labels, clot) for clot in reference),
+        "model_central": sum(
+            is_central(model, region) for region in range(1, int(model.max()) + 1)
+        ),
         "operating_fp_per_scan": OPERATING_FP_PER_SCAN,
         "score_threshold": round(score_threshold, 3),
     }
+
+
+VESSEL_FILES = ("lung_arteries", "lung_veins")
+
+
+def export_vessels(segmentation_dir: Path, directory: Path) -> bool:
+    """Copy the TotalSegmentator ``lung_vessels`` arteries and veins as small NIfTI masks.
+
+    Returns False when the segmentation is missing. The masks share the grid of ``ct``.
+    """
+    sources = [segmentation_dir / f"{name}.nii.gz" for name in VESSEL_FILES]
+    if not all(source.is_file() for source in sources):
+        return False
+    for name, source in zip(VESSEL_FILES, sources, strict=True):
+        image = nib.Nifti1Image.from_filename(source)
+        data = (np.asanyarray(image.dataobj) > 0).astype(np.uint8)
+        nib.save(nib.Nifti1Image(data, image.affine), directory / f"{name}.nii.gz")
+    return True
 
 
 def export_cases(
@@ -74,6 +96,7 @@ def export_cases(
     case_ids: list[str],
     out: Path,
     threshold_for: Callable[[str], float],
+    vessels_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Export every case at its operating threshold and write ``findings.json``."""
     from ctpa_triage.clot.data import load_prepared
@@ -83,6 +106,10 @@ def export_cases(
         case = load_prepared(prepared_dir, case_id)
         with np.load(pred_dir / f"{case_id}.npz") as archive:
             probability = archive["probability"].astype(np.float32)
-        findings.append(export_case(case, probability, out / case_id, threshold_for(case_id)))
+        finding = export_case(case, probability, out / case_id, threshold_for(case_id))
+        finding["vessels"] = vessels_dir is not None and export_vessels(
+            vessels_dir / f"seg_{case_id}", out / case_id
+        )
+        findings.append(finding)
     (out / "findings.json").write_text(json.dumps(findings, indent=1))
     return findings
