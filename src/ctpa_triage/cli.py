@@ -36,7 +36,7 @@ from ctpa_triage.clot.run import (
     train_one,
     validation_thresholds,
 )
-from ctpa_triage.clot.train import TrainConfig
+from ctpa_triage.clot.train import TrainConfig, load_model
 from ctpa_triage.clot.vessels import VesselError, segment_all
 from ctpa_triage.demo.film import FilmError, encode, shots, srt, storyboard
 from ctpa_triage.demo.nrrd import NrrdError, read_labels, read_nrrd
@@ -46,6 +46,9 @@ from ctpa_triage.demo.scene3d import Stage, load_scene
 from ctpa_triage.demo.stages import render_stages, save_stages
 from ctpa_triage.demo.video import VideoError, render_video
 from ctpa_triage.eval.features import load_encoder, pick_device
+from ctpa_triage.eval.joint import evaluate as evaluate_joint
+from ctpa_triage.eval.joint import render as render_joint
+from ctpa_triage.eval.joint import score_split
 from ctpa_triage.eval.report import render_results
 from ctpa_triage.eval.run import EvalError, create_split, embed_all, run_test
 from ctpa_triage.eval.split import SplitError
@@ -87,7 +90,7 @@ from ctpa_triage.ingest.worker import describe_error
 from ctpa_triage.preprocessing.masks import MaskStatus
 from ctpa_triage.settings import Settings, describe_validation_error
 from ctpa_triage.store.spec import INT16_SPEC, StoreSpec
-from ctpa_triage.store.volume_store import StoreLayout, acquire_store_lock
+from ctpa_triage.store.volume_store import StoreError, StoreLayout, acquire_store_lock
 
 logger = logging.getLogger(__name__)
 
@@ -500,6 +503,54 @@ def eval_embed_command() -> None:
     except (EvalError, SplitError) as error:
         raise _fail(str(error)) from None
     typer.echo(f"embedded {count} new studies")
+
+
+@eval_app.command("joint-score")
+def eval_joint_score_command(
+    split: Annotated[str, typer.Option(help="val (timing) or test (once).")],
+    limit: Annotated[int | None, typer.Option(min=1, help="Score at most this many.")] = None,
+) -> None:
+    """Score RSPECT studies with the five clot models (ADR 0006); resumable."""
+    if split not in ("val", "test"):
+        raise _fail("--split must be val or test.")
+    settings = _settings()
+    derived = Derived(settings.data_dir)
+    config = TrainConfig()
+    device = pick_device()
+    try:
+        thresholds = validation_thresholds(derived, OPERATING_FP)
+        models = [
+            load_model(derived.model_dir(fold) / "best.pt", config, device) for fold in range(5)
+        ]
+        count = score_split(
+            settings.data_dir,
+            split,
+            models,
+            [thresholds[fold] for fold in range(5)],
+            device,
+            config,
+            limit,
+            _echo_line,
+        )
+    except (EvalError, SplitError, StoreError, ClotDataError, OSError, KeyError) as error:
+        raise _fail(f"cannot score ({type(error).__name__}: {error})") from None
+    typer.echo(f"scored {count} studies")
+
+
+@eval_app.command("joint-report")
+def eval_joint_report_command(
+    out: Annotated[Path, typer.Option(help="Markdown file to write.")] = Path(
+        "docs/joint-results.md"
+    ),
+) -> None:
+    """Write the one-time aggregate result of the joining experiment."""
+    settings = _settings()
+    try:
+        result = evaluate_joint(settings.data_dir)
+    except (EvalError, SplitError, OSError) as error:
+        raise _fail(str(error)) from None
+    out.write_text(render_joint(result))
+    typer.echo(render_joint(result))
 
 
 @eval_app.command("test")

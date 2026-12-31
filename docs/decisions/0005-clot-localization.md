@@ -271,3 +271,20 @@ replaces v2. B is dropped; longer training does not help detection here. This is
 the same settings (version directory `v3a`, called v3 in text) and the test folds are scored
 once with thresholds from each model's own validation scans. v1 and v2 test results were seen
 before, so this is development, not a blind test. FUMPE was not used (licence not confirmed).
+
+## Addendum 2026-12-31 (seventh): v3 test result, and rotated vessel inputs
+
+**v3 on the test folds** (all five folds, thresholds from each model's own validation scans, 1
+false positive per scan there; scored once): 144 of 317 marked clots with 106 false alarms over
+91 scans (1.16 per scan), against 144 of 317 at 1.24 for v2. Under the stricter 10% coverage
+rule: 134 against 139. By size, small 24 of 106 (v2 21), medium 26 of 105 (v2 33), large 94 of
+106 (v2 90). **There is no real gain over v2 on the test folds**: the validation margin of 0.042
+did not carry over. v3 is published as the final model because the rule was fixed before the
+result, not because it is better. Model work ends here.
+
+**Vessel inputs were rotated.** `vessels.write_hu_crop` wrote the crops TotalSegmentator reads
+with an identity affine, so all 91 scans were segmented turned 180 degrees in-plane (x and y
+reversed). The crop now uses the same affine as the exports (`CROP_AFFINE`, tested against the
+NRRD orientation). All 91 scans are segmented again before the anatomy filter is scored for v3;
+the old masks are kept in `vessels-rotated/`. The earlier anatomy result for v2
+(`docs/clot-anatomy.md` history) used the rotated masks and is replaced.
