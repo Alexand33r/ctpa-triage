@@ -32,6 +32,7 @@ def segment_all(
     vessels_dir: Path,
     executable: Path,
     log: Callable[[str], None] = lambda _line: None,
+    device: str | None = None,
 ) -> int:
     """Segment every prepared scan without arteries yet; return how many were run.
 
@@ -48,6 +49,8 @@ def segment_all(
         crop = vessels_dir / f"{case_id}_hu.nii.gz"
         write_hu_crop(prep_dir, case_id, crop)
         command = [str(executable), "-i", str(crop), "-o", str(output), "-ta", "lung_vessels"]
+        if device is not None:
+            command += ["-d", device]
         try:
             done = subprocess.run(command, capture_output=True, check=False)
         except OSError as error:

@@ -687,7 +687,8 @@ def clot_vessels_command(
     derived = Derived(settings.data_dir)
     program = executable or settings.data_dir / "tools" / "ts" / "bin" / "TotalSegmentator"
     try:
-        ran = segment_all(derived.prep, derived.root / "vessels", program, _echo_line)
+        device = "mps" if pick_device().type == "mps" else None
+        ran = segment_all(derived.prep, derived.root / "vessels", program, _echo_line, device)
     except (VesselError, ClotDataError, OSError) as error:
         raise _fail(str(error)) from None
     typer.echo(f"segmented {ran} scans")

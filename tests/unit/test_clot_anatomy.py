@@ -178,6 +178,10 @@ def test_segment_all_is_resumable_and_reports_failures(
     assert segment_all(prep, vessels, Path("ts"), seen.append) == 0
     assert len(calls) == 2
     assert seen == ["001: segmented", "002: segmented"]
+    assert "-d" not in calls[0]
+    (vessels / "seg_001" / "lung_arteries.nii.gz").unlink()
+    assert segment_all(prep, vessels, Path("ts"), device="mps") == 1
+    assert calls[-1][-2:] == ["-d", "mps"]
 
     (vessels / "seg_002" / "lung_arteries.nii.gz").unlink()
     monkeypatch.setattr("subprocess.run", lambda c, **_: subprocess.CompletedProcess(c, 3))
