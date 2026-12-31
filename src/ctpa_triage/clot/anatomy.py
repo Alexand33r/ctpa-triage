@@ -5,7 +5,7 @@ chosen (on the model's own validation scans only) are fixed in the ADR before an
 """
 
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from statistics import mean
 from typing import Any
@@ -24,10 +24,11 @@ from ctpa_triage.clot.froc import (
     evaluate_case,
     find_candidates,
     sensitivity_at,
+    strict_hits,
     summarize,
     threshold_at,
 )
-from ctpa_triage.clot.run import Derived
+from ctpa_triage.clot.run import STRICT_COVERAGE, Derived
 
 MARGINS_MM = (0.0, 3.0, 6.0, 9.0, 12.0, 18.0)
 WEIGHTS = (0.0, 0.25, 0.5)
@@ -200,10 +201,61 @@ def run_comparison(derived: Derived) -> Path:
             for name, result in case_results(derived.prep, directory, vessels, path.stem).items():
                 validation.setdefault(fold, {}).setdefault(name, {})[path.stem] = result
     rows = compare_folds(test, validation, folds)
+    for row in rows:
+        setting = Setting(row["margin_mm"], row["weight"])
+        ids = sorted(c for c, f in folds.items() if f == row["fold"])
+        row["cases"] = [asdict(test[setting.name][c]) for c in ids]
+        row["strict_found"] = sum(
+            _strict(derived, vessels, c, setting, row["new_operating"]["threshold"]) for c in ids
+        )
     path = derived.results / "anatomy.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(rows))
     return path
+
+
+def _strict(
+    derived: Derived, vessels: Path, case_id: str, setting: Setting, threshold: float
+) -> int:
+    """Clots of one test scan covered for at least 10% by one filtered candidate."""
+    case = load_prepared(derived.prep, case_id)
+    with np.load(derived.pred / f"{case_id}.npz") as archive:
+        logits = archive["logit"].astype(np.float32)
+    distance = artery_distance(
+        vessels / f"seg_{case_id}" / "lung_arteries.nii.gz", case.image.shape
+    )
+    filtered = filter_candidates(find_candidates(logits), distance, setting)
+    return sum(strict_hits(case.labels, filtered, threshold, STRICT_COVERAGE).values())
+
+
+@dataclass(frozen=True)
+class FinalSystem:
+    """The model with the anatomy filter, when the written rule kept it."""
+
+    results: list[CaseResult]
+    thresholds: dict[int, float]
+    settings: dict[int, Setting]
+
+
+def adopted(rows: list[dict[str, Any]]) -> bool:
+    """The filter stays only if the mean paired difference at 1 FP per scan is above 0."""
+    gains = [r["new"]["sensitivity_at_1_fp"] - r["old"]["sensitivity_at_1_fp"] for r in rows]
+    return bool(mean(gains) > 0)
+
+
+def final_system(derived: Derived) -> FinalSystem | None:
+    """Return the filtered results of ``anatomy.json``, or None when the filter is not used."""
+    path = derived.results / "anatomy.json"
+    if not path.is_file():
+        return None
+    rows = json.loads(path.read_text())
+    if not adopted(rows) or "cases" not in rows[0]:
+        return None
+    return FinalSystem(
+        [CaseResult(**case) for row in rows for case in row["cases"]],
+        {row["fold"]: row["new_operating"]["threshold"] for row in rows},
+        {row["fold"]: Setting(row["margin_mm"], row["weight"]) for row in rows},
+    )
 
 
 def build_report(rows: list[dict[str, Any]]) -> str:
@@ -252,4 +304,10 @@ def build_report(rows: list[dict[str, Any]]) -> str:
     old_dice = mean(r["old"]["mean_dice"] for r in rows)
     new_dice = mean(r["new"]["mean_dice"] for r in rows)
     lines.append(f"- Dice of detected clots: old {old_dice:.3f}, new {new_dice:.3f}.")
+    if all("strict_found" in row for row in rows):
+        strict = sum(row["strict_found"] for row in rows)
+        lines.append(
+            f"- Stricter rule with the filter (one candidate covers at least 10% of the clot): "
+            f"{strict} of {int(sum(r['new_operating']['clots'] for r in rows))} clots."
+        )
     return "\n".join(lines) + "\n"

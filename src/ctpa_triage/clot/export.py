@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 from scipy import ndimage
 
 from ctpa_triage.clot.data import CROP_AFFINE, MODEL_MM, PreparedCase
-from ctpa_triage.clot.froc import CANDIDATE_THRESHOLD, find_candidates, is_central
+from ctpa_triage.clot.froc import CANDIDATE_THRESHOLD, Candidates, find_candidates, is_central
 
 OPERATING_FP_PER_SCAN = 1
 
@@ -23,12 +23,19 @@ def _save(array: NDArray[np.uint8], path: Path) -> None:
     nib.save(nib.Nifti1Image(np.transpose(array, (2, 1, 0)), CROP_AFFINE), path)
 
 
-def predicted_mask(logits: NDArray[np.float32], score_threshold: float) -> NDArray[np.uint8]:
+Refine = Callable[[Candidates], Candidates]
+
+
+def predicted_mask(
+    logits: NDArray[np.float32], score_threshold: float, refine: Refine | None = None
+) -> NDArray[np.uint8]:
     """Return the regions the model flags: candidates scoring at least ``score_threshold``.
 
     Regions are numbered 1..n. The threshold is the operating point, chosen on other folds.
     """
     candidates = find_candidates(logits, CANDIDATE_THRESHOLD)
+    if refine is not None:
+        candidates = refine(candidates)
     keep = np.flatnonzero(candidates.scores >= score_threshold) + 1
     remap = np.zeros(len(candidates.scores) + 1, dtype=np.uint8)
     remap[keep] = np.arange(1, len(keep) + 1, dtype=np.uint8)
@@ -80,6 +87,7 @@ def export_case(
     logits: NDArray[np.float32],
     directory: Path,
     score_threshold: float,
+    refine: Refine | None = None,
 ) -> dict[str, Any]:
     """Write ``ct``, ``truth`` and ``model`` NIfTI files and return the templated findings.
 
@@ -89,7 +97,7 @@ def export_case(
     directory.mkdir(parents=True, exist_ok=True)
     low, high = WINDOW_HU
     scaled = (np.clip(case.image.astype(np.float32), low, high) - low) / (high - low) * 255.0
-    model = predicted_mask(logits, score_threshold)
+    model = predicted_mask(logits, score_threshold, refine)
     _save(np.rint(scaled).astype(np.uint8), directory / "ct.nii.gz")
     _save((case.labels > 0).astype(np.uint8), directory / "truth.nii.gz")
     _save((model > 0).astype(np.uint8), directory / "model.nii.gz")
@@ -181,8 +189,12 @@ def export_cases(
     out: Path,
     threshold_for: Callable[[str], float],
     vessels_dir: Path | None = None,
+    refine_for: Callable[[str, PreparedCase], Refine] | None = None,
 ) -> list[dict[str, Any]]:
-    """Export every case at its operating threshold and write ``findings.json``."""
+    """Export every case at its operating threshold and write ``findings.json``.
+
+    ``refine_for`` gives the anatomy filter of one case, when the final system uses it.
+    """
     from ctpa_triage.clot.data import load_prepared
 
     findings = []
@@ -190,7 +202,8 @@ def export_cases(
         case = load_prepared(prepared_dir, case_id)
         with np.load(pred_dir / f"{case_id}.npz") as archive:
             logits = archive["logit"].astype(np.float32)
-        finding = export_case(case, logits, out / case_id, threshold_for(case_id))
+        refine = None if refine_for is None else refine_for(case_id, case)
+        finding = export_case(case, logits, out / case_id, threshold_for(case_id), refine)
         finding["vessels"] = vessels_dir is not None and export_vessels(
             vessels_dir / f"seg_{case_id}", out / case_id
         )

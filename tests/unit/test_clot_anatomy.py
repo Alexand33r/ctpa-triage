@@ -10,7 +10,7 @@ from clot_helpers import write_prepared
 from typer.testing import CliRunner
 
 from ctpa_triage import cli as cli_module
-from ctpa_triage.cli import app
+from ctpa_triage.cli import _export_rules, _headline, app
 from ctpa_triage.clot.anatomy import (
     BASELINE,
     SETTINGS,
@@ -21,6 +21,7 @@ from ctpa_triage.clot.anatomy import (
     choose_setting,
     compare_folds,
     filter_candidates,
+    final_system,
     run_comparison,
 )
 from ctpa_triage.clot.data import (
@@ -31,6 +32,7 @@ from ctpa_triage.clot.data import (
     save_prepared,
     write_folds,
 )
+from ctpa_triage.clot.export import export_cases
 from ctpa_triage.clot.froc import Candidates, CaseResult
 from ctpa_triage.clot.run import Derived
 from ctpa_triage.clot.vessels import VesselError, segment_all, write_hu_crop
@@ -144,7 +146,35 @@ def test_case_results_run_comparison_and_cli(
     per = case_results(derived.prep, derived.pred, derived.root / "vessels", "001")
     assert set(per) == {BASELINE.name, *(s.name for s in SETTINGS)}
     path = run_comparison(derived)
-    assert len(json.loads(path.read_text())) == 5
+    rows = json.loads(path.read_text())
+    assert len(rows) == 5
+    assert all("strict_found" in row and row["cases"] for row in rows)
+    assert "Stricter rule with the filter" in build_report(rows)
+
+    for row in rows:
+        row["new"]["sensitivity_at_1_fp"] = row["old"]["sensitivity_at_1_fp"]
+    path.write_text(json.dumps(rows))
+    assert final_system(derived) is None
+    assert _export_rules(derived)[1] is None
+    rows[0]["new"]["sensitivity_at_1_fp"] += 0.5
+    path.write_text(json.dumps(rows))
+    final = final_system(derived)
+    assert final is not None
+    assert len(final.results) == len(ids)
+    threshold_for, refine_for = _export_rules(derived)
+    assert refine_for is not None
+    head = _headline(derived)
+    assert head is not None
+    assert head.scans == len(ids)
+    exported = export_cases(
+        derived.prep,
+        derived.pred,
+        ["001"],
+        tmp_path / "3d",
+        threshold_for,
+        refine_for=refine_for,
+    )
+    assert exported[0]["score_threshold"] == round(threshold_for("001"), 3)
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CTPA_ARCHIVE_URL", "https://archive.invalid/x.zip")
