@@ -20,6 +20,10 @@ from ctpa_triage.preprocessing.spec import DEFAULT_SPEC, PreprocessSpec
 from ctpa_triage.preprocessing.transform import PreprocessedVolume, preprocess_volume
 
 MODEL_MM = 1.5
+# CAD-PE volumes are left-posterior-superior (x to the patient's left, y posterior, z superior;
+# `read_nrrd` enforces it). NIfTI affines are right-anterior-superior, so x and y get a minus sign.
+# Every NIfTI of the model grid, written for TotalSegmentator or for the viewer, uses this.
+CROP_AFFINE = np.diag([-MODEL_MM, -MODEL_MM, MODEL_MM, 1.0])
 FOLD_COUNT = 5
 FOLD_SEED = 42
 PREP_VERSION = "v1"
@@ -136,6 +140,17 @@ def _fit(grid: NDArray[np.float32], shape: tuple[int, int, int]) -> NDArray[np.f
     return fitted
 
 
+def model_grid(
+    voxels: NDArray[np.int16],
+    spacing_mm: tuple[float, float, float],
+    spec: PreprocessSpec = DEFAULT_SPEC,
+) -> tuple[NDArray[np.int16], tuple[float, float, float]]:
+    """Resample a spec v3 crop to the model grid; return the image and the zoom factors."""
+    factors = (spacing_mm[0] / MODEL_MM, spacing_mm[1] / MODEL_MM, spacing_mm[2] / MODEL_MM)
+    grid = _resample(voxels.astype(np.float32), factors, order=1)
+    return np.clip(np.rint(grid), spec.hu_min, spec.hu_max).astype(np.int16), factors
+
+
 def prepare_case(case: Case, spec: PreprocessSpec = DEFAULT_SPEC) -> PreparedCase:
     """Crop with the spec v3 transform and resample image and clots to the model grid.
 
@@ -158,13 +173,8 @@ def prepare_case(case: Case, spec: PreprocessSpec = DEFAULT_SPEC) -> PreparedCas
         spec=spec,
     )
     cropped = crop_labels(labels, crop, spec)
-    factors = (
-        volume.z_spacing_mm / MODEL_MM,
-        crop.output_row_spacing_mm / MODEL_MM,
-        crop.output_column_spacing_mm / MODEL_MM,
-    )
-    grid = _resample(crop.voxels.astype(np.float32), factors, order=1)
-    image = np.clip(np.rint(grid), spec.hu_min, spec.hu_max).astype(np.int16)
+    spacing = (volume.z_spacing_mm, crop.output_row_spacing_mm, crop.output_column_spacing_mm)
+    image, factors = model_grid(crop.voxels, spacing, spec)
     clots, lost = _resample_labels(cropped, factors, image.shape)
     voxel_mm3 = math.prod(image_spacings)
     values, counts = np.unique(labels[labels > 0], return_counts=True)

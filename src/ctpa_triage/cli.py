@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -14,9 +15,24 @@ import typer
 from pydantic import ValidationError
 
 from ctpa_triage import __version__
-from ctpa_triage.clot.data import ClotDataError, mask_filename
-from ctpa_triage.clot.export import OPERATING_FP_PER_SCAN, export_cases
+from ctpa_triage.clot.anatomy import (
+    artery_distance,
+    filter_candidates,
+    final_system,
+    run_comparison,
+)
+from ctpa_triage.clot.anatomy import build_report as build_anatomy_report
+from ctpa_triage.clot.data import ClotDataError, PreparedCase, mask_filename, read_folds
+from ctpa_triage.clot.export import OPERATING_FP_PER_SCAN, Refine, export_cases
+from ctpa_triage.clot.headline import (
+    OPERATING_FP,
+    Headline,
+    compute,
+    load_results,
+    select_cases,
+)
 from ctpa_triage.clot.run import (
+    FINAL_VERSION,
     METHODS,
     Derived,
     build_report,
@@ -24,14 +40,21 @@ from ctpa_triage.clot.run import (
     operating_threshold,
     prepare_all,
     train_one,
+    validation_thresholds,
 )
-from ctpa_triage.clot.train import TrainConfig
+from ctpa_triage.clot.train import TrainConfig, load_model
+from ctpa_triage.clot.vessels import VesselError, segment_all
+from ctpa_triage.demo.film import FilmError, encode, shots, srt, storyboard
 from ctpa_triage.demo.nrrd import NrrdError, read_labels, read_nrrd
 from ctpa_triage.demo.page import StudyEntry, build_page
+from ctpa_triage.demo.release import add_music, cut_loop, poster, probe_seconds
+from ctpa_triage.demo.scene3d import Stage, load_scene
 from ctpa_triage.demo.stages import render_stages, save_stages
 from ctpa_triage.demo.video import VideoError, render_video
-from ctpa_triage.demo.video3d import render_clot_video
 from ctpa_triage.eval.features import load_encoder, pick_device
+from ctpa_triage.eval.joint import evaluate as evaluate_joint
+from ctpa_triage.eval.joint import render as render_joint
+from ctpa_triage.eval.joint import score_split
 from ctpa_triage.eval.report import render_results
 from ctpa_triage.eval.run import EvalError, create_split, embed_all, run_test
 from ctpa_triage.eval.split import SplitError
@@ -73,7 +96,7 @@ from ctpa_triage.ingest.worker import describe_error
 from ctpa_triage.preprocessing.masks import MaskStatus
 from ctpa_triage.settings import Settings, describe_validation_error
 from ctpa_triage.store.spec import INT16_SPEC, StoreSpec
-from ctpa_triage.store.volume_store import StoreLayout, acquire_store_lock
+from ctpa_triage.store.volume_store import StoreError, StoreLayout, acquire_store_lock
 
 logger = logging.getLogger(__name__)
 
@@ -488,6 +511,54 @@ def eval_embed_command() -> None:
     typer.echo(f"embedded {count} new studies")
 
 
+@eval_app.command("joint-score")
+def eval_joint_score_command(
+    split: Annotated[str, typer.Option(help="val (timing) or test (once).")],
+    limit: Annotated[int | None, typer.Option(min=1, help="Score at most this many.")] = None,
+) -> None:
+    """Score RSPECT studies with the five clot models (ADR 0006); resumable."""
+    if split not in ("val", "test"):
+        raise _fail("--split must be val or test.")
+    settings = _settings()
+    derived = Derived(settings.data_dir)
+    config = TrainConfig()
+    device = pick_device()
+    try:
+        thresholds = validation_thresholds(derived, OPERATING_FP)
+        models = [
+            load_model(derived.model_dir(fold) / "best.pt", config, device) for fold in range(5)
+        ]
+        count = score_split(
+            settings.data_dir,
+            split,
+            models,
+            [thresholds[fold] for fold in range(5)],
+            device,
+            config,
+            limit,
+            _echo_line,
+        )
+    except (EvalError, SplitError, StoreError, ClotDataError, OSError, KeyError) as error:
+        raise _fail(f"cannot score ({type(error).__name__}: {error})") from None
+    typer.echo(f"scored {count} studies")
+
+
+@eval_app.command("joint-report")
+def eval_joint_report_command(
+    out: Annotated[Path, typer.Option(help="Markdown file to write.")] = Path(
+        "docs/joint-results.md"
+    ),
+) -> None:
+    """Write the one-time aggregate result of the joining experiment."""
+    settings = _settings()
+    try:
+        result = evaluate_joint(settings.data_dir)
+    except (EvalError, SplitError, OSError) as error:
+        raise _fail(str(error)) from None
+    out.write_text(render_joint(result))
+    typer.echo(render_joint(result))
+
+
 @eval_app.command("test")
 def eval_test_command(
     report: Annotated[
@@ -517,6 +588,39 @@ def _check_cases(cases: list[str]) -> None:
         raise _fail("A --case must be 1 to 8 lowercase letters or digits.")
 
 
+def _export_rules(
+    derived: Derived,
+) -> tuple[Callable[[str], float], Callable[[str, PreparedCase], Refine] | None]:
+    """Threshold and anatomy filter of each scan, matching the headline numbers."""
+    final = final_system(derived)
+    if final is None:
+        return (
+            lambda case_id: operating_threshold(derived, case_id, OPERATING_FP_PER_SCAN),
+            None,
+        )
+    folds = read_folds(derived.folds)
+    vessels = derived.root / "vessels"
+
+    def refine_for(case_id: str, case: PreparedCase) -> Refine:
+        arteries = vessels / f"seg_{case_id}" / "lung_arteries.nii.gz"
+        distance = artery_distance(arteries, case.image.shape)
+        setting = final.settings[folds[case_id]]
+        return lambda candidates: filter_candidates(candidates, distance, setting)
+
+    return (lambda case_id: final.thresholds[folds[case_id]]), refine_for
+
+
+def _headline(derived: Derived) -> Headline | None:
+    """Return the numbers of the page from the result files, or ``None`` when there are none."""
+    if not derived.results.is_dir():
+        return None
+    final = final_system(derived)
+    if final is not None:
+        return compute(final.results, read_folds(derived.folds), final.thresholds)
+    thresholds = validation_thresholds(derived, OPERATING_FP)
+    return compute(load_results(derived.results), read_folds(derived.folds), thresholds)
+
+
 @demo_app.command("build")
 def demo_build_command(
     case: Annotated[
@@ -524,6 +628,9 @@ def demo_build_command(
         typer.Option(help="CAD-PE case to render, such as 001. Repeatable. Default: 001 003 005."),
     ] = None,
     out: Annotated[Path, typer.Option(help="Output directory of the page.")] = DEMO_DIR,
+    version: Annotated[str, typer.Option(help="Result version to quote, such as v3a.")] = (
+        FINAL_VERSION
+    ),
 ) -> None:
     """Render the preprocessing stages of CAD-PE cases and write the static demo page.
 
@@ -553,7 +660,10 @@ def demo_build_command(
     out.mkdir(parents=True, exist_ok=True)
     findings_path = out / "3d" / "findings.json"
     findings = json.loads(findings_path.read_text()) if findings_path.is_file() else None
-    (out / "index.html").write_text(build_page(entries, findings))
+    head = _headline(Derived(settings.data_dir, version))
+    if head is None:
+        typer.echo("no result files found: the page is written without the result charts")
+    (out / "index.html").write_text(build_page(entries, findings, head))
     typer.echo(f"wrote {out / 'index.html'}")
 
 
@@ -581,28 +691,55 @@ def demo_video_command(
     typer.echo(f"wrote {target.name}: {seconds:.0f} s")
 
 
-@demo_app.command("video3d")
-def demo_video3d_command(
+@demo_app.command("film")
+def demo_film_command(
     case: Annotated[
-        list[str] | None,
-        typer.Option(help="Exported scan to include. Repeatable. Default: 001 005."),
-    ] = None,
+        str, typer.Option(help="Exported scan to follow. Default: the rule's pick.")
+    ] = "",
     source: Annotated[Path, typer.Option(help="Directory written by `clot export`.")] = DEMO_DIR
     / "3d",
     out: Annotated[
         Path | None,
-        typer.Option(help="Output mp4. Default: <data_dir>/cadpe/demo/clot-localization.mp4."),
+        typer.Option(help="Output mp4. Default: <data_dir>/cadpe/demo/clot-film.mp4."),
     ] = None,
+    music: Annotated[Path | None, typer.Option(help="Music file to mix in (CC0 or CC BY).")] = None,
+    music_credit: Annotated[str, typer.Option(help="Credit line for the music (end card).")] = "",
 ) -> None:
-    """Render the rotating 3D video of vessels, radiologist clots and model clots."""
-    cases = case or ["001", "005"]
-    _check_cases(cases)
-    target = out or _settings().data_dir / "cadpe" / "demo" / "clot-localization.mp4"
+    """Render the 1080p explainer film of one exported scan (kept under the data directory).
+
+    Writes the silent film, the film with music (when given), a short loop, a poster and the
+    subtitle file next to ``--out``.
+    """
+    derived = Derived(_settings().data_dir)
+    results = load_results(derived.results)
+    head = compute(results, read_folds(derived.folds), validation_thresholds(derived, OPERATING_FP))
+    case_id = case or select_cases(head)[0]
+    _check_cases([case_id])
+    target = out or derived.root.parent / "demo" / "clot-film.mp4"
     try:
-        seconds = render_clot_video(source, cases, target)
-    except (VideoError, OSError) as error:
-        raise _fail(str(error)) from None
-    typer.echo(f"wrote {target.name}: {seconds:.0f} s")
+        findings = {f["case_id"]: f for f in json.loads((source / "findings.json").read_text())}
+        stage = Stage(load_scene(source / case_id, findings[case_id]), (1920, 1080))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        captions: list[tuple[float, float, str]] = []
+        starts: dict[str, tuple[float, float]] = {}
+        shot_list = shots(stage, head, f"{FILM_CREDIT} {music_credit}".strip())
+        silent = target.with_name(f"{target.stem}-silent.mp4")
+        frames = encode(storyboard(shot_list, captions=captions, starts=starts), silent)
+        target.with_suffix(".srt").write_text(srt(captions))
+        begin, length = starts["answer"]
+        cut_loop(silent, target.with_name(f"{target.stem}-loop.mp4"), begin, min(14.0, length))
+        poster(silent, target.with_name(f"{target.stem}-poster.png"), begin + 0.6 * length)
+        if music is not None:
+            add_music(silent, music, target, probe_seconds(music), frames / 30)
+    except (FilmError, KeyError, OSError) as error:
+        raise _fail(f"cannot render the film ({type(error).__name__}: {error})") from None
+    typer.echo(f"wrote {target.name}: {frames / 30:.0f} s")
+
+
+FILM_CREDIT = (
+    "Scans: CAD-PE (CC BY 4.0). Vessels: TotalSegmentator (Apache-2.0). Built with Python, "
+    "PyTorch, MONAI, PyVista, scikit-learn, Zarr and Parquet."
+)
 
 
 def _echo_line(line: str) -> None:
@@ -620,6 +757,42 @@ def clot_prepare_command() -> None:
     typer.echo(f"scans: {summary['scans']}, clots lost in resampling: {summary['lost_clots']}")
 
 
+@clot_app.command("vessels")
+def clot_vessels_command(
+    executable: Annotated[
+        Path | None,
+        typer.Option(help="TotalSegmentator command. Default: <data_dir>/tools/ts/bin/..."),
+    ] = None,
+) -> None:
+    """Segment the lung vessels of every prepared scan (resumable; skips finished scans)."""
+    settings = _settings()
+    derived = Derived(settings.data_dir)
+    program = executable or settings.data_dir / "tools" / "ts" / "bin" / "TotalSegmentator"
+    try:
+        device = "mps" if pick_device().type == "mps" else None
+        ran = segment_all(derived.prep, derived.root / "vessels", program, _echo_line, device)
+    except (VesselError, ClotDataError, OSError) as error:
+        raise _fail(str(error)) from None
+    typer.echo(f"segmented {ran} scans")
+
+
+@clot_app.command("anatomy")
+def clot_anatomy_command(
+    out: Annotated[Path, typer.Option(help="Markdown file to write.")] = Path(
+        "docs/clot-anatomy.md"
+    ),
+    version: Annotated[str, typer.Option(help="Model version to filter.")] = FINAL_VERSION,
+) -> None:
+    """Score the anatomy filter on all folds and write the paired comparison."""
+    derived = Derived(_settings().data_dir, version)
+    try:
+        path = run_comparison(derived)
+    except (ClotDataError, OSError) as error:
+        raise _fail(f"cannot compare ({type(error).__name__})") from None
+    out.write_text(build_anatomy_report(json.loads(path.read_text())))
+    typer.echo(f"wrote {out}")
+
+
 @clot_app.command("train")
 def clot_train_command(
     fold: Annotated[int, typer.Option(min=0, max=4, help="Test fold to train for.")],
@@ -627,12 +800,22 @@ def clot_train_command(
     iterations: Annotated[
         int, typer.Option(min=1, help="Iterations per epoch.")
     ] = TrainConfig.iterations_per_epoch,
+    sampling: Annotated[
+        str, typer.Option(help="Patch centre: voxel (random clot voxel) or clot (random clot).")
+    ] = TrainConfig.sampling,
+    version: Annotated[str, typer.Option(help="Output version, such as v2 or v3a.")] = (
+        FINAL_VERSION
+    ),
 ) -> None:
     """Train the U-Net of one fold; rerun the same command to resume."""
+    if sampling not in ("voxel", "clot"):
+        raise _fail("--sampling must be voxel or clot.")
     settings = _settings()
-    config = TrainConfig(epochs=epochs, iterations_per_epoch=iterations)
+    config = TrainConfig(epochs=epochs, iterations_per_epoch=iterations, sampling=sampling)
     try:
-        best = train_one(Derived(settings.data_dir), fold, config, pick_device(), _echo_line)
+        best = train_one(
+            Derived(settings.data_dir, version), fold, config, pick_device(), _echo_line
+        )
     except ClotDataError as error:
         raise _fail(str(error)) from None
     typer.echo(f"best checkpoint: {best.name}")
@@ -642,15 +825,23 @@ def clot_train_command(
 def clot_evaluate_command(
     method: Annotated[str, typer.Option(help="model or rule.")],
     fold: Annotated[list[int] | None, typer.Option(help="Fold to score. Repeatable.")] = None,
+    split: Annotated[
+        str, typer.Option(help="test, or val for the model's own validation scans.")
+    ] = "test",
+    version: Annotated[str, typer.Option(help="Model version to score, such as v3a.")] = (
+        FINAL_VERSION
+    ),
 ) -> None:
-    """Score the test scans of the given folds (default all five) and store the results."""
+    """Score the test (or validation) scans of the given folds (default all five)."""
+    if split not in ("test", "val"):
+        raise _fail("--split must be test or val.")
     if method not in METHODS:
         raise _fail(f"--method must be one of {', '.join(METHODS)}.")
     settings = _settings()
-    derived = Derived(settings.data_dir)
+    derived = Derived(settings.data_dir, version)
     try:
         for index in fold or list(range(5)):
-            payload = evaluate_fold(derived, index, method, TrainConfig(), pick_device())
+            payload = evaluate_fold(derived, index, method, TrainConfig(), pick_device(), split)
             summary = payload["summary"]
             typer.echo(
                 f"fold {index}: sensitivity at 2 FP {summary['sensitivity_at_2_fp']:.2f}, "
@@ -665,10 +856,11 @@ def clot_report_command(
     out: Annotated[Path, typer.Option(help="Markdown file to write.")] = Path(
         "docs/clot-results.md"
     ),
+    version: Annotated[str, typer.Option(help="Model version to report.")] = FINAL_VERSION,
 ) -> None:
     """Write the aggregate localization results of every method that has results."""
     settings = _settings()
-    out.write_text(build_report(Derived(settings.data_dir)))
+    out.write_text(build_report(Derived(settings.data_dir, version)))
     typer.echo(f"wrote {out}")
 
 
@@ -692,13 +884,15 @@ def clot_export_command(
     _check_cases(cases)
     derived = Derived(_settings().data_dir)
     try:
+        threshold_for, refine_for = _export_rules(derived)
         findings = export_cases(
             derived.prep,
             derived.pred,
             cases,
             out,
-            lambda case_id: operating_threshold(derived, case_id, OPERATING_FP_PER_SCAN),
+            threshold_for,
             derived.root / "vessels" if vessels else None,
+            refine_for,
         )
     except (ClotDataError, OSError) as error:
         raise _fail(f"cannot export ({type(error).__name__})") from None

@@ -59,14 +59,95 @@ ATTRIBUTION = (
     "The images were resampled and cropped by this project's preprocessing."
 )
 
-# Localization results on CAD-PE (docs/clot-results.md), version 1 of the model. Each fold is
-# scored at a threshold set on the other four folds, so the false alarm rate is observed, not set.
-LOCALIZATION = (("Found 95 of 317 marked clots, with 1.08 false alarms per scan", 95 / 317),)
-LOCALIZATION_RULE = 0.00
-CLOT_GROUPS = (
-    ("Large clots (61 of 106)", 61 / 106),
-    ("Central clots (70 of 160)", 70 / 160),
-    ("Medium clots (19 of 105)", 19 / 105),
-    ("Peripheral clots (25 of 157)", 25 / 157),
-    ("Small clots (15 of 106)", 15 / 106),
+REPO = "https://github.com/Alexand33r/ctpa-triage/blob/main/"
+
+# Pipeline stages of "How it was built": key, title, field, dataset, plain words, the main
+# design decision and the code or ADR that holds it. Counts are the published run facts
+# (docs/data.md, ADR 0002, ADR 0005).
+HOW_BUILT: tuple[tuple[str, str, str, str, str, str, str, str], ...] = (
+    (
+        "arrive",
+        "Scans arrive",
+        "Data engineering",
+        "RSPECT",
+        "One study at a time is streamed from a 492 GB (compressed) archive. Each file is "
+        "checked against its checksum, a failed run resumes where it stopped, and the raw files "
+        "are never stored.",
+        "Decision: stream and discard, so a laptop can process an archive larger than its disk.",
+        "ADR 0003: store layout and runner",
+        "docs/decisions/0003-store-layout-and-ingestion-runner.md",
+    ),
+    (
+        "checked",
+        "Checked",
+        "Data quality",
+        "RSPECT",
+        "Every study is validated. 118 were rejected into quarantine, all because the slice "
+        "geometry was inconsistent. 43 upside-down scans were found and turned back. "
+        "A lung-coverage audit flagged 103 scans under an earlier version of the preprocessing; "
+        "under the final one it flags none.",
+        "Decision: reject and record the reason instead of guessing, so nothing silent reaches "
+        "a model.",
+        "ADR 0002: volume representation and ingestion",
+        "docs/decisions/0002-volume-representation-and-ingestion.md",
+    ),
+    (
+        "cleaned",
+        "Cleaned and cropped",
+        "Data engineering",
+        "RSPECT and CAD-PE",
+        "Each scan is clipped to a safe value range, the lungs are found, the body outline is "
+        "filled and the image is cropped around the lungs. The result is saved in a Zarr store "
+        "with a Parquet table of facts about every study. The preprocessing is versioned and "
+        "hashed, and the same code prepares both datasets.",
+        "Decision: one versioned preprocessing, never edited for a single dataset.",
+        "preprocessing code",
+        "src/ctpa_triage/preprocessing/transform.py",
+    ),
+    (
+        "network",
+        "3D neural network",
+        "Machine learning",
+        "CAD-PE",
+        "A 3D U-Net (PyTorch and MONAI) looks at small blocks of the cleaned lung and marks "
+        "every voxel it thinks is clot. It was trained on the 91 CAD-PE scans, not on the RSPECT "
+        "studies, and every training run is tracked.",
+        "Decision: 5-fold cross-validation with one scan per patient, so every scan shown here "
+        "was held out when its model was trained.",
+        "ADR 0005: clot localization",
+        "docs/decisions/0005-clot-localization.md",
+    ),
+    (
+        "map",
+        "Clot map",
+        "Data science",
+        "CAD-PE",
+        "The voxel marks are grouped into candidate clots and scored. The threshold of each "
+        "model is set on that model's own validation scans, never on the scans it is judged on. "
+        "A simple intensity rule serves as a baseline, and failures are broken down by clot size "
+        "and position.",
+        "Decision: report found clots and false alarms per scan, the way CAD-PE judges "
+        "detectors, and show the misses.",
+        "clot results",
+        "docs/clot-results.md",
+    ),
+    (
+        "click",
+        "You can click it",
+        "Software",
+        "CAD-PE",
+        "The code has tests at 100% coverage, continuous integration, a model card and "
+        "released weights. This page is a static site with no tracker and no outside request.",
+        "Decision: show only openly licensed images, and publish aggregates only for RSPECT.",
+        "model card",
+        "docs/model-card.md",
+    ),
+)
+
+LIMITS = (
+    "Small clots are hard.",
+    "The outlines are loose: the model locates clots, it does not measure them.",
+    "89 of the 91 scans contain clots, so this is not a test for whether someone has a "
+    "pulmonary embolism.",
+    "One dataset, no external validation.",
 )

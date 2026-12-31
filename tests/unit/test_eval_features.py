@@ -106,7 +106,7 @@ def test_load_encoder_freezes_and_returns_cls(monkeypatch: pytest.MonkeyPatch) -
         patch_size=14,
     )
     model = Dinov2Model(config)
-    monkeypatch.setattr(AutoModel, "from_pretrained", lambda _name: model)
+    monkeypatch.setattr(AutoModel, "from_pretrained", lambda _name, revision=None: model)
     encoder = load_encoder(torch.device("cpu"))
     assert all(not parameter.requires_grad for parameter in model.parameters())
     out = encoder(torch.zeros(2, 3, INPUT_SIZE, INPUT_SIZE))

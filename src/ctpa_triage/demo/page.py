@@ -1,55 +1,87 @@
 """Build the self-contained static demo page (``docs/demo/index.html``)."""
 
+import json
 from dataclasses import dataclass
 from html import escape
 
+from ctpa_triage.clot.headline import Headline
+from ctpa_triage.demo.charts import (
+    chart_key,
+    dot_grid,
+    froc_chart,
+    headline_text,
+    outcome_key,
+    size_strip,
+)
 from ctpa_triage.demo.content import (
     ATTRIBUTION,
     BASELINE_AUROC,
-    CLOT_GROUPS,
-    LOCALIZATION,
-    LOCALIZATION_RULE,
+    HOW_BUILT,
+    LIMITS,
     MASK_STATUS,
+    REPO,
     RUN_OUTCOME,
     STAGES,
     TEST_STUDIES,
 )
+from ctpa_triage.demo.viewer import STYLE as VIEWER_STYLE
+from ctpa_triage.demo.viewer import colour_variables, script, viewer_section
 
 STYLE = """
 *{box-sizing:border-box}
-body{font-family:system-ui,sans-serif;max-width:1100px;margin:0 auto;padding:1rem;
+body{font-family:system-ui,sans-serif;max-width:1180px;margin:0 auto;padding:.8rem;
 color:#1b1f24;line-height:1.5}
-h1{margin:.5rem 0 .2rem;font-size:1.8rem}h2{margin-top:2.5rem;border-bottom:1px solid #d0d7de;
+h1{margin:.3rem 0 .2rem;font-size:1.6rem}h2{margin-top:2.2rem;border-bottom:1px solid #d0d7de;
 padding-bottom:.3rem}
-.lead{color:#57606a;font-size:1.1rem}
-.note{background:#f6f8fa;border-left:4px solid #0969da;padding:.6rem 1rem}
-.stages{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:1rem}
-figure{margin:0}figure img{width:100%;border-radius:4px;background:#000}
-figcaption{font-size:.9rem}figcaption b{display:block}
-footer{margin-top:3rem;font-size:.85rem;color:#57606a}
+a{color:#0b4fa8}
+.lead{color:#3d444d;font-size:1.05rem;margin:.2rem 0}
+.note{background:#f6f8fa;border-left:4px solid #0b4fa8;padding:.4rem .8rem;margin:.4rem 0;
+font-size:.92rem}
+.big{font-size:1.35rem;font-weight:600;margin:.5rem 0}
+.card{border:1px solid #d0d7de;border-radius:8px;padding:.8rem 1rem;margin:1rem 0}
+.card h3{margin:.1rem 0 .3rem}
+.card h3{font-size:1.05rem}
+.scroll{overflow-x:auto}.scroll .chart{min-width:560px}
+.chart{width:100%;height:auto;background:#0d1117;border-radius:6px;display:block}
+.chart text{fill:#e6edf3;font:14px system-ui,sans-serif}.chart .sub{fill:#c3ccd6;font-size:13px}
+.chart .lab{font-weight:600}.chart .grid{stroke:#3a424d;stroke-width:1}
+.chart .cut{stroke:#c3ccd6;stroke-width:1;stroke-dasharray:4 3}
+.chart .band{fill:#9fb3c8;fill-opacity:.35}
+.chart .mean{fill:none;stroke:#e6edf3;stroke-width:2.2}
+.key{width:100%;max-width:400px;min-width:340px;height:24px;margin:.4rem 0;display:block}
+.key text{fill:#1b1f24;
+font:13px system-ui,sans-serif}
+.bad{border-color:#9a3412;background:#fff7ed}
+.flow{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;margin:.5rem 0}
+.flow .arrow{color:#57606a}
+.how button{background:#fff}
+.how .panel{border:1px solid #d0d7de;border-radius:8px;padding:.6rem 1rem;margin:.6rem 0}
+.how .panel[hidden]{display:none}
+.tag{display:inline-block;background:#e8eef7;border-radius:999px;padding:.05rem .6rem;
+font-size:.85rem;margin-right:.3rem}
+.slider{width:100%}.slider-img{width:100%;max-width:520px;border-radius:4px;background:#000}
+figure{margin:0}figcaption{font-size:.95rem}
+footer{margin-top:3rem;font-size:.85rem;color:#4b535c}
 .row{display:grid;grid-template-columns:minmax(0,12rem) 1fr;gap:.5rem;align-items:center;
 margin:.35rem 0}
 .track{position:relative;height:1.3rem;background:#f6f8fa;border-radius:3px}
-.fill{position:absolute;left:0;top:0;bottom:0;background:#0969da;border-radius:3px}
-.fill.alt{background:#8c959f}
+.fill{position:absolute;left:0;top:0;bottom:0;background:#0b4fa8;border-radius:3px}
 .value{position:absolute;left:.4rem;top:0;line-height:1.3rem;font-size:.85rem;color:#fff;
 font-weight:600;white-space:nowrap}
 .value.out{color:#1b1f24}
-.span{position:absolute;top:.55rem;height:3px;background:#0969da}
+.span{position:absolute;top:.55rem;height:3px;background:#0b4fa8}
 .dot{position:absolute;top:.3rem;width:.7rem;height:.7rem;margin-left:-.35rem;
-border-radius:50%;background:#0969da}
-.flow{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
-.flow span.box{background:#f6f8fa;border:1px solid #57606a;border-radius:6px;padding:.4rem .8rem}
-.flow span.arrow{color:#57606a}
-@media(max-width:560px){.row{grid-template-columns:1fr}h1{font-size:1.45rem}}
+border-radius:50%;background:#0b4fa8}
+@media(max-width:560px){.row{grid-template-columns:1fr}h1{font-size:1.2rem}
+.lead{font-size:.9rem}.note{font-size:.8rem;padding:.2rem .6rem}.big{font-size:1.15rem}
+body{padding:.5rem}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
 """
 
 ORDER_NOTE = (
     "The images are real CT slices run through the same preprocessing code that prepares the "
     "research data."
 )
-
-DIAGRAM_STEPS = ("Archive", "Preprocess", "Store", "Frozen encoder", "Linear probe")
 
 
 def plural(count: int, noun: str) -> str:
@@ -85,22 +117,6 @@ def _bars(rows: tuple[tuple[str, int], ...], title: str) -> str:
     return "".join(parts)
 
 
-def _fractions(rows: tuple[tuple[str, float], ...], title: str) -> str:
-    parts = [f'<div role="img" aria-label="{escape(title)}">']
-    for label, value in rows:
-        share = max(0.5, 100 * value)
-        outside = share < 18
-        parts.append(
-            f'<div class="row"><span>{escape(label)}</span><div class="track">'
-            f'<div class="fill" style="width:{share:.1f}%"></div>'
-            f'<span class="value{" out" if outside else ""}" '
-            f'style="{f"left:calc({share:.1f}% + .4rem)" if outside else ""}">'
-            f"{value:.2f}</span></div></div>"
-        )
-    parts.append("</div>")
-    return "".join(parts)
-
-
 def _intervals() -> str:
     low_axis, high_axis = 0.4, 0.8
 
@@ -123,191 +139,172 @@ def _intervals() -> str:
     return "".join(parts)
 
 
-def _diagram() -> str:
+VIEWER_NOTE = "Pick a clot in the list to fly to it. Research use only."
+
+PAGE_SCRIPT = """
+(function(){
+var buttons=document.querySelectorAll('.how [data-stage]');
+function open(key){buttons.forEach(function(b){
+  var on=b.dataset.stage===key;b.setAttribute('aria-expanded',String(on));
+  document.getElementById('panel-'+b.dataset.stage).hidden=!on;});}
+buttons.forEach(function(b){b.addEventListener('click',function(){open(b.dataset.stage);});});
+if(buttons.length){open(buttons[0].dataset.stage);}
+var slider=document.getElementById('step-slider');
+if(slider){
+  var img=document.getElementById('step-img'),cap=document.getElementById('step-cap');
+  var steps=JSON.parse(document.getElementById('step-data').textContent);
+  slider.hidden=false;
+  function show(){var s=steps[slider.value];img.src=s.src;img.alt=s.alt;cap.textContent=s.caption;}
+  slider.addEventListener('input',show);show();}
+})();
+"""
+
+
+def _flow() -> str:
     arrow = '<span class="arrow" aria-hidden="true">&rarr;</span>'
-    boxes = arrow.join(f'<span class="box">{escape(name)}</span>' for name in DIAGRAM_STEPS)
-    return f'<div class="flow" role="img" aria-label="Pipeline overview">{boxes}</div>'
+    buttons = arrow.join(
+        f'<button type="button" data-stage="{key}" aria-expanded="false" '
+        f'aria-controls="panel-{key}">{escape(title)}</button>'
+        for key, title, *_ in HOW_BUILT
+    )
+    label = "The pipeline, one button per stage"
+    return f'<div class="flow" role="group" aria-label="{label}">{buttons}</div>'
 
 
-def _study(entry: StudyEntry) -> str:
-    figures = "".join(
-        f'<figure><img loading="lazy" src="img/{escape(entry.study_id)}/{key}.png" '
-        f'alt="{escape(title)} of CAD-PE case {escape(entry.study_id)}">'
-        f"<figcaption><b>{escape(title)}</b>{escape(caption)}</figcaption></figure>"
+def _panels() -> str:
+    return "".join(
+        f'<div class="panel" id="panel-{key}"><p><span class="tag">{escape(field)}</span>'
+        f'<span class="tag">{escape(data)}</span></p><p>{escape(body)}</p>'
+        f"<p><b>{escape(decision)}</b></p>"
+        f'<p><a href="{REPO}{path}">{escape(label)}</a></p></div>'
+        for key, _title, field, data, body, decision, label, path in HOW_BUILT
+    )
+
+
+def _slider(entry: StudyEntry) -> str:
+    steps = [
+        {
+            "src": f"img/{entry.study_id}/{key}.png",
+            "alt": f"{title} of CAD-PE case {entry.study_id}",
+            "caption": f"{title}. {caption}",
+        }
         for key, title, caption in STAGES
-    )
+    ]
+    final = len(STAGES) - 2
+    first = steps[final]
+    data = json.dumps(steps).replace("<", "\\u003c")
     return (
-        f"<h3>CAD-PE case {escape(entry.study_id)}</h3>"
-        f"<p>Slice {entry.slice_index} of {entry.slices}. The lungs spanned "
+        f"<h3>One scan, step by step: CAD-PE case {escape(entry.study_id)}</h3>"
+        f"<p>{escape(ORDER_NOTE)} Slice {entry.slice_index} of {entry.slices}; the lungs spanned "
         f"{entry.stored_slices} slices; mask status: <code>{escape(entry.status)}</code>.</p>"
-        f'<div class="stages">{figures}</div>'
+        f'<figure><img id="step-img" class="slider-img" src="{escape(first["src"])}" '
+        f'alt="{escape(first["alt"])}"><figcaption id="step-cap">{escape(first["caption"])}'
+        f"</figcaption></figure>"
+        f'<input id="step-slider" class="slider" type="range" min="0" max="{len(steps) - 1}" '
+        f'value="{final}" aria-label="Preprocessing step of the example scan" hidden>'
+        f'<script type="application/json" id="step-data">{data}</script>'
     )
 
 
-def build_page(studies: list[StudyEntry], findings: list[dict[str, object]] | None = None) -> str:
-    """Return the page: the clot viewer first, then results, pipeline stages and attribution."""
-    body = "".join(_study(entry) for entry in studies)
-    viewer = viewer_section(findings) if findings else ""
+def _results(head: Headline) -> str:
+    text = headline_text(head)
+    total = len(head.clots)
+    return (
+        "<h2>How well does it find clots?</h2>"
+        f'<p class="big">{escape(text["lead"])}</p>'
+        f"<p>{escape(text['large'])} {escape(text['small'])} These are whole counts of the "
+        f"{total} clots marked in CAD-PE, over {head.scans} scans. Each model was judged on "
+        "scans it never saw. The false alarm rate is the one actually observed at the setting "
+        "used here; the model's threshold was set on its own validation scans, never on the "
+        "scans it is judged on.</p>"
+        f'<p class="hint">Key to the dots and markers:</p>{chart_key()}'
+        f'<div class="card"><h3>{escape(text["dots"])}</h3>'
+        f'<div class="scroll">{dot_grid(head)}</div></div>'
+        f'<div class="card"><h3>{escape(text["size"])}</h3>'
+        f'<div class="scroll">{size_strip(head)}</div></div>'
+        f'<div class="card"><h3>{escape(text["froc"])}</h3>'
+        f'<div class="scroll">{froc_chart(head)}</div>'
+        '<p class="hint">The curve is a different thing from the setting: the line is the mean '
+        "over the 5 folds, the band is the spread between the best and worst fold.</p></div>"
+        f'<ul class="legend">{outcome_key()}</ul>'
+    )
+
+
+def _rspect() -> str:
+    return (
+        '<div class="card"><h3>A separate result: triage on the RSPECT research data</h3>'
+        "<p>A different dataset and a different question: does a scan show any pulmonary "
+        f"embolism at all? On {TEST_STUDIES:,} test studies a frozen image encoder with a linear "
+        "probe reaches an AUROC of 0.65 (0.62 to 0.68), where 0.5 is chance. This is a modest "
+        "first baseline, not a clinical tool. Aggregates only; no RSPECT image or prediction is "
+        "shown.</p>" + _intervals() + "</div>"
+    )
+
+
+def _limits() -> str:
+    items = "".join(f"<li>{escape(item)}</li>" for item in LIMITS)
+    return f'<div class="card bad"><h2>What it cannot do</h2><ul>{items}</ul></div>'
+
+
+def build_page(
+    studies: list[StudyEntry],
+    findings: list[dict[str, object]] | None = None,
+    head: Headline | None = None,
+) -> str:
+    """Return the page: viewer, results, how it was built, limits and the engineer details."""
+    viewer = viewer_section(findings, VIEWER_NOTE) if findings else ""
     extra = (
-        f'<script src="niivue.umd.js"></script><script>{VIEWER_SCRIPT}</script>' if findings else ""
+        f'<script src="niivue.umd.js"></script><script>{script(VIEWER_NOTE)}</script>'
+        if findings
+        else ""
     )
-    localization = _fractions(LOCALIZATION, "Sensitivity of the model per clot")
-    groups = _fractions(CLOT_GROUPS, "Sensitivity by clot group")
+    results = _results(head) if head else ""
+    slider = _slider(studies[0]) if studies else ""
+    built = (
+        '<section class="how"><h2>How it was built</h2>'
+        "<p>Each stage below is real code in this repository. Pick one to see what it does and "
+        "why.</p>"
+        f"{_flow()}{_panels()}</section>"
+    )
+    engineers = (
+        "<details><summary><b>For engineers</b>: preprocessing steps, run aggregates, split, "
+        "metrics and decisions</summary>"
+        f"{slider}"
+        "<h3>RSPECT full ingestion run</h3>"
+        f"{_bars(RUN_OUTCOME, 'Studies stored and quarantined')}"
+        "<h3>Lung mask status of the stored RSPECT studies</h3>"
+        f"{_bars(MASK_STATUS, 'Lung mask status counts')}"
+        "<p>Split: 5-fold cross-validation at scan level (one scan per patient), seed 42. "
+        "Metrics: per-clot sensitivity at set false alarm rates (FROC), as in the CAD-PE "
+        "challenge. Decisions: "
+        f'<a href="{REPO}docs/decisions/0004-embedding-baseline.md">ADR 0004</a>, '
+        f'<a href="{REPO}docs/decisions/0005-clot-localization.md">ADR 0005</a>; '
+        f'<a href="{REPO}docs/clot-results.md">results</a>, '
+        f'<a href="{REPO}docs/results.md">triage results</a>, '
+        f'<a href="{REPO}docs/model-card.md">model card</a>.</p></details>'
+    )
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CTPA Triage: finding pulmonary emboli on CT</title><style>{STYLE}{VIEWER_STYLE}</style>
+<link rel="icon" href="data:,">
+<title>Where is the clot? An AI model against the radiologist</title>
+<style>{colour_variables()}{STYLE}{VIEWER_STYLE}</style>
 </head>
 <body>
-<h1>Where is the clot? A model against the radiologist</h1>
-<p class="lead">Pulmonary embolism (PE) is a blood clot in the lung arteries. Explore three CT
-scans the model never saw in training: the radiologist's markings next to the model's.</p>
-<p class="note">Research use only. Not a medical device. No images or predictions from the
-RSPECT research data are shown, because its license forbids it.</p>
+<h1>Where is the clot? An AI model against the radiologist</h1>
+<p class="lead">A pulmonary embolism is a blood clot in the lungs. Spin three CT scans the model
+never saw in training and compare its answer with the doctor's marks.</p>
+<p class="note">Research use only. Not a medical device. No RSPECT image or prediction is shown
+(its license forbids it).</p>
 {viewer}
-<h2>How well does it find clots?</h2>
-<p>Number of marked clots the model finds, with the false alarms it raised, pooled over the
-5 cross-validation folds. Each model's score threshold was set on the other four folds. An
-earlier version of this page quoted 0.52 at 1 false alarm per scan; that threshold was set on
-the same scans it was scored on and is not honest. A corrected model is being trained. 89 of the 91
-scans contain clots (two have empty masks), so this measures localization, not triage.
-A simple intensity rule finds {LOCALIZATION_RULE:.2f}.</p>
-{localization}
-<h3>Which clots are found (same threshold)</h3>{groups}
-<p>Large and central clots are found most often. Small and peripheral ones are the weak spot.
-Details are in the
-<a href="https://github.com/Alexand33r/ctpa-triage/blob/main/docs/clot-results.md">results</a>
-and the <a href="https://github.com/Alexand33r/ctpa-triage/blob/main/docs/model-card.md">model
-card</a>.</p>
-<h2>Pipeline</h2>{_diagram()}
-<h2>From scan to model input</h2><p>{escape(ORDER_NOTE)}</p>{body}
-<h2>Triage on the RSPECT research data (aggregates only)</h2>
-<h3>Full ingestion run</h3>{_bars(RUN_OUTCOME, "Studies stored and quarantined")}
-<h3>Lung mask status of the stored studies</h3>{_bars(MASK_STATUS, "Lung mask status counts")}
-<h3>Baseline: any PE or not, {TEST_STUDIES:,} test studies</h3>{_intervals()}
-<p>The triage model is a modest first baseline, not a clinical tool. Details are in the
-<a href="https://github.com/Alexand33r/ctpa-triage/blob/main/docs/results.md">results</a>.</p>
-<h2>Limits</h2>
-<ul><li>Every localization scan contains clots, so false alarms on healthy scans are unknown.</li>
-<li>One dataset, no external validation.</li>
-<li>Outlines are loose: the model locates clots, it does not measure them.</li></ul>
+{results}
+{_rspect() if head else ""}
+{built}
+{_limits()}
+{engineers}
 <footer>{escape(ATTRIBUTION)} 3D viewer: niivue (BSD-2-Clause).
 Vessel tree: TotalSegmentator lung_vessels (Apache-2.0; Wasserthal et al., Radiology: AI 2023;
 Dataset117 weights from the project's GitHub release).
-</footer>{extra}
+</footer><script>{PAGE_SCRIPT}</script>{extra}
 </body></html>
 """
-
-
-VIEWER_STYLE = """
-.viewer .bar{display:flex;flex-wrap:wrap;gap:.5rem 1.5rem;align-items:center;margin:.5rem 0}
-.viewer .group{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center}
-.viewer button{font:inherit;font-size:1rem;padding:.5rem .9rem;border:1px solid #57606a;
-background:#fff;color:#1b1f24;border-radius:6px;cursor:pointer;min-height:44px}
-.viewer button[aria-pressed=true]{background:#0969da;border-color:#0969da;color:#fff}
-.viewer label[hidden]{display:none}
-.viewer label{display:inline-flex;gap:.4rem;align-items:center;font-size:1rem;color:#1b1f24;
-min-height:44px}
-.viewer input{width:1.2rem;height:1.2rem}
-.swatch{display:inline-block;width:.9rem;height:.9rem;border-radius:50%}
-.stage3d{position:relative;height:70vh;min-height:360px;background:#000;border-radius:6px}
-.stage3d canvas{position:absolute;inset:0;width:100%;height:100%}
-.hint{font-size:.85rem;color:#57606a}
-.findings{background:#f6f8fa;padding:.6rem 1rem;border-radius:4px;font-size:.95rem}
-"""
-
-VIEWER_SCRIPT = """
-const view=document.getElementById('viewer');
-const LAYERS=[
-  {key:'ct',file:'ct',color:'gray',opacity:1,vessels:false},
-  {key:'arteries',file:'lung_arteries',color:'blue',opacity:0.45,vessels:true},
-  {key:'veins',file:'lung_veins',color:'violet',opacity:0.3,vessels:true},
-  {key:'truth',file:'truth',color:'green',opacity:0.95,vessels:false},
-  {key:'model',file:'model',color:'red',opacity:0.95,vessels:false}];
-let nv=null,active=[],hasVessels=false,mode='3d';
-function box(key){return view.querySelector('input[data-layer="'+key+'"]');}
-function applyLayers(){
-  active.forEach(function(layer,index){
-    nv.setOpacity(index,box(layer.key).checked?layer.opacity:0);});
-}
-function setMode(next){
-  mode=next;
-  view.querySelectorAll('[data-mode]').forEach(function(b){
-    b.setAttribute('aria-pressed',String(b.dataset.mode===next));});
-  box('ct').checked=!(next==='3d'&&hasVessels);
-  applyLayers();
-  nv.setSliceType(next==='3d'?nv.sliceTypeRender:nv.sliceTypeMultiplanar);
-  if(next==='3d'){nv.setRenderAzimuthElevation(200,15);}
-}
-async function showCase(id){
-  const item=view.querySelector('.findings[data-case="'+id+'"]');
-  hasVessels=item.dataset.vessels==='1';
-  view.querySelectorAll('[data-case]').forEach(function(b){
-    if(b.tagName==='BUTTON')b.setAttribute('aria-pressed',String(b.dataset.case===id));});
-  view.querySelectorAll('.findings').forEach(function(p){p.hidden=p.dataset.case!==id;});
-  view.querySelectorAll('.vessel-only').forEach(function(l){l.hidden=!hasVessels;});
-  active=LAYERS.filter(function(l){return hasVessels||!l.vessels;});
-  const volumes=active.map(function(l){
-    const v={url:'3d/'+id+'/'+l.file+'.nii.gz',colormap:l.color,opacity:l.opacity};
-    if(l.key==='ct'){v.cal_min=60;v.cal_max=200;}
-    return v;});
-  await nv.loadVolumes(volumes);
-  setMode(mode);
-}
-async function start(){
-  nv=new niivue.Niivue({backColor:[0,0,0,1],show3Dcrosshair:false,isOrientCube:true});
-  await nv.attachToCanvas(view.querySelector('canvas'));
-  view.querySelectorAll('button[data-case]').forEach(function(b){
-    b.addEventListener('click',function(){showCase(b.dataset.case);});});
-  view.querySelectorAll('[data-mode]').forEach(function(b){
-    b.addEventListener('click',function(){setMode(b.dataset.mode);});});
-  view.querySelectorAll('input[data-layer]').forEach(function(i){
-    i.addEventListener('change',applyLayers);});
-  await showCase(view.querySelector('button[data-case]').dataset.case);
-}
-start();
-"""
-
-
-def viewer_section(findings: list[dict[str, object]]) -> str:
-    """Return the interactive viewer: one niivue canvas, a scan picker, layer toggles, legend."""
-    picker = "".join(
-        f'<button type="button" data-case="{escape(str(item["case_id"]))}" aria-pressed="false">'
-        f"Scan {escape(str(item['case_id']))}</button>"
-        for item in findings
-    )
-    panels = "".join(
-        f'<p class="findings" data-case="{escape(str(item["case_id"]))}" '
-        f'data-vessels="{int(bool(item.get("vessels")))}" hidden>'
-        f"<b>Findings (research only, computed from the masks):</b><br>"
-        f"Radiologist: {plural(int(str(item['reference_clots'])), 'clot')}, "
-        f"{item['reference_volume_ml']} ml in total, {item['reference_central']} central and "
-        f"{int(str(item['reference_clots'])) - int(str(item['reference_central']))} "
-        f"peripheral.<br>Model at {item['operating_fp_per_scan']} false positive per scan: "
-        f"{plural(int(str(item['model_clots'])), 'region')}, {item['model_volume_ml']} ml, "
-        f"{item['model_central']} central, overlapping {item['reference_found']} of the "
-        f"{item['reference_clots']} marked clots.</p>"
-        for item in findings
-    )
-    return (
-        '<section class="viewer" id="viewer">'
-        '<div class="bar"><div class="group" role="group" aria-label="Scan">'
-        f"{picker}</div>"
-        '<div class="group" role="group" aria-label="View">'
-        '<button type="button" data-mode="3d" aria-pressed="true">3D view</button>'
-        '<button type="button" data-mode="slices" aria-pressed="false">Slices</button></div></div>'
-        '<div class="bar"><label><input type="checkbox" data-layer="ct" checked> Scan</label>'
-        '<label class="vessel-only"><input type="checkbox" data-layer="arteries" checked>'
-        '<span class="swatch" style="background:#0969da"></span> Pulmonary arteries</label>'
-        '<label class="vessel-only"><input type="checkbox" data-layer="veins" checked>'
-        '<span class="swatch" style="background:#d22ad2"></span> Pulmonary veins</label>'
-        '<label><input type="checkbox" data-layer="truth" checked>'
-        '<span class="swatch" style="background:#2da44e"></span> Radiologist clots</label>'
-        '<label><input type="checkbox" data-layer="model" checked>'
-        '<span class="swatch" style="background:#cf222e"></span> Model clots</label></div>'
-        '<div class="stage3d"><canvas></canvas></div>'
-        '<p class="hint">Drag to rotate, scroll to zoom. Each scan was held out when its model '
-        "was trained (5-fold cross-validation). The model is shown at one false positive per "
-        "scan, a threshold chosen on the other folds. Vessels: TotalSegmentator (Apache-2.0).</p>"
-        f"{panels}</section>"
-    )

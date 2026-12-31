@@ -1,6 +1,7 @@
 """3D U-Net training, resume and sliding-window inference (ADR 0005, decision 3)."""
 
 import json
+import math
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
@@ -33,22 +34,48 @@ class TrainConfig:
     epochs: int = 35
     learning_rate: float = 1e-3
     foreground_fraction: float = 0.5
+    sampling: str = "clot"
     validate_every: int = 5
     seed: int = 42
     overlap: float = 0.5
 
 
+HEAD_PRIOR = 0.01
+
+
+class ClotNet(torch.nn.Module):
+    """MONAI 3D U-Net whose decoder output feeds a plain 1x1x1 convolution to one logit.
+
+    The decoder ends in a multi-channel feature map (with its own norm and activation). The
+    last layer is a bare linear map with no norm or activation, so the logit can take any value.
+    Its bias starts at the log-odds of the rare clot class (ADR 0005, addendum on the output
+    layer).
+    """
+
+    def __init__(self, config: TrainConfig) -> None:
+        super().__init__()
+        strides = (2,) * (len(config.channels) - 1)
+        self.backbone = UNet(
+            spatial_dims=3,
+            in_channels=1,
+            out_channels=config.channels[0],
+            channels=config.channels,
+            strides=strides,
+            num_res_units=2,
+        )
+        self.head = torch.nn.Conv3d(config.channels[0], 1, kernel_size=1)
+        torch.nn.init.constant_(
+            cast(torch.Tensor, self.head.bias), math.log(HEAD_PRIOR / (1.0 - HEAD_PRIOR))
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Return one logit per voxel."""
+        return cast(torch.Tensor, self.head(self.backbone(x)))
+
+
 def build_model(config: TrainConfig) -> torch.nn.Module:
-    """Return the MONAI 3D U-Net with one input channel and one output logit."""
-    strides = (2,) * (len(config.channels) - 1)
-    return UNet(
-        spatial_dims=3,
-        in_channels=1,
-        out_channels=1,
-        channels=config.channels,
-        strides=strides,
-        num_res_units=2,
-    )
+    """Return the clot network with one input channel and one output logit."""
+    return ClotNet(config)
 
 
 def normalise(image: NDArray[np.int16]) -> NDArray[np.float32]:
@@ -64,15 +91,24 @@ def sample_patch(
     size: int,
     rng: np.random.Generator,
     foreground_fraction: float,
+    sampling: str = "voxel",
 ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
     """Cut a ``size`` cube, centred on a clot voxel with probability ``foreground_fraction``.
+
+    With ``sampling="voxel"`` the centre is a random clot voxel, so large clots dominate. With
+    ``sampling="clot"`` a marked clot is picked uniformly first and then a voxel inside it.
 
     Cubes reaching outside the volume are padded with 0 for the image and the label.
     """
     shape = np.array(image.shape)
     clot = np.argwhere(labels > 0)
     if len(clot) and rng.random() < foreground_fraction:
-        centre = clot[rng.integers(len(clot))]
+        if sampling == "clot":
+            ids = np.unique(labels[labels > 0])
+            chosen = np.argwhere(labels == ids[rng.integers(len(ids))])
+            centre = chosen[rng.integers(len(chosen))]
+        else:
+            centre = clot[rng.integers(len(clot))]
     else:
         centre = np.array([rng.integers(0, extent) for extent in shape])
     start = centre - size // 2
@@ -102,7 +138,7 @@ def predict(
     patch: int,
     overlap: float,
 ) -> NDArray[np.float32]:
-    """Return the clot probability of a whole volume by sliding-window inference."""
+    """Return the clot logit of a whole volume by sliding-window inference."""
     model.eval()
     tensor = torch.from_numpy(normalise(image))[None, None].to(device)
     with torch.inference_mode():
@@ -117,7 +153,7 @@ def predict(
                 mode="gaussian",
             ),
         )
-    return np.asarray(torch.sigmoid(logits)[0, 0].float().cpu().numpy(), dtype=np.float32)
+    return np.asarray(logits[0, 0].float().cpu().numpy(), dtype=np.float32)
 
 
 def validation_dice(
@@ -126,13 +162,18 @@ def validation_dice(
     device: torch.device,
     config: TrainConfig,
 ) -> float:
-    """Return the mean soft Dice (probabilities, no threshold) over scans that contain clots."""
+    """Return the mean Dice over scans that contain clots, with logits thresholded at 0.
+
+    Voxels above logit 0 (probability 0.5) form the prediction and every marked clot voxel the
+    truth; it is a hard Dice of the whole mask, not a soft Dice and not per clot. Scans without
+    a clot are skipped.
+    """
     scores = []
     for case in cases:
         truth = case.labels > 0
         if not truth.any():
             continue
-        found = predict(model, case.image, device, config.patch, config.overlap) > 0.5
+        found = predict(model, case.image, device, config.patch, config.overlap) > 0.0
         scores.append(2.0 * (found & truth).sum() / (found.sum() + truth.sum()))
     return float(np.mean(scores)) if scores else 0.0
 
@@ -177,7 +218,12 @@ def train_fold(
                 picks = rng.integers(0, len(train), config.batch_size)
                 batch = [
                     sample_patch(
-                        images[i], train[i].labels, config.patch, rng, config.foreground_fraction
+                        images[i],
+                        train[i].labels,
+                        config.patch,
+                        rng,
+                        config.foreground_fraction,
+                        config.sampling,
                     )
                     for i in picks
                 ]

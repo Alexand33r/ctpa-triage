@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import nibabel as nib
 import numpy as np
 import pytest
 import torch
@@ -197,9 +198,9 @@ def test_sampling_model_and_prediction() -> None:
     edge, _ = sample_patch(image, np.zeros_like(case.labels), 48, rng, 1.0)
     assert edge.shape == (48, 48, 48)
     model = build_model(TINY)
-    probability = predict(model, case.image, CPU, TINY.patch, TINY.overlap)
-    assert probability.shape == case.image.shape
-    assert 0.0 <= float(probability.min()) <= float(probability.max()) <= 1.0
+    logits = predict(model, case.image, CPU, TINY.patch, TINY.overlap)
+    assert logits.shape == case.image.shape
+    assert np.isfinite(logits).all()
     assert validation_dice(model, [case], CPU, TINY) >= 0.0
     assert validation_dice(model, [synthetic_case("e", clots=0)], CPU, TINY) == 0.0
 
@@ -269,8 +270,21 @@ def test_train_evaluate_and_report(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     report = build_report(derived)
     assert "3D U-Net (1 folds)" in report
     assert "Intensity rule" in report
-    assert "central" in report
-    assert "Failure analysis" in report
+    assert "curve value, threshold chosen on the test fold" in report
+    assert "No validation results exist for this method" in report
+    assert "Operating point" in report
+    assert "Stricter rule" not in report
+    evaluate_fold(derived, 0, "model", TINY, CPU, split="val")
+    evaluate_fold(derived, 0, "rule", TINY, CPU, split="val")
+    report = build_report(derived)
+    assert "Found " in report
+    assert "false alarms over" in report
+    assert "Stricter rule: " in report
+    assert "near the chest centre" in report
+    assert "Dice, missed counted as 0" in report
+    for path in derived.pred.glob("*.npz"):
+        path.unlink()
+    assert "Stricter rule" not in build_report(derived)
     assert build_report(Derived(tmp_path / "empty")).count("|") > 0
     monkeypatch.setattr(run_module, "train_fold", lambda *a, **k: Path("x"))
     assert train_one(derived, 1, TINY, CPU) == Path("x")
@@ -312,7 +326,17 @@ def test_prepare_all_and_cli(
     )
     assert trained.exit_code == 0
     assert seen == [(2, 3, 4)]
+    assert runner.invoke(app, ["clot", "train", "--fold", "2", "--sampling", "bad"]).exit_code == 1
+    balanced = runner.invoke(
+        app,
+        ["clot", "train", "--fold", "1", "--sampling", "clot", "--version", "v3a", "--epochs", "2"],
+    )
+    assert balanced.exit_code == 0
     assert runner.invoke(app, ["clot", "evaluate", "--method", "bad"]).exit_code == 1
+    assert (
+        runner.invoke(app, ["clot", "evaluate", "--method", "rule", "--split", "bad"]).exit_code
+        == 1
+    )
     monkeypatch.setattr(
         cli_module,
         "evaluate_fold",
@@ -345,9 +369,9 @@ def test_export_cases_and_viewer_page(tmp_path: Path, monkeypatch: pytest.Monkey
     write_prepared(derived.prep, ["001", "002"])
     derived.pred.mkdir(parents=True)
     case = synthetic_case("001", clots=2, seed=0)
-    probability = (case.labels > 0).astype(np.float32) * 0.9
-    np.savez_compressed(derived.pred / "001.npz", probability=probability.astype(np.float16))
-    np.savez_compressed(derived.pred / "002.npz", probability=np.zeros((32, 32, 32), np.float16))
+    logits = np.where(case.labels > 0, 4.0, -10.0).astype(np.float32)
+    np.savez_compressed(derived.pred / "001.npz", logit=logits.astype(np.float16))
+    np.savez_compressed(derived.pred / "002.npz", logit=np.full((32, 32, 32), -10.0, np.float16))
     out = tmp_path / "3d"
     findings = export_cases(derived.prep, derived.pred, ["001", "002"], out, lambda _c: 0.5)
     assert findings[0]["model_clots"] == 2
@@ -355,14 +379,14 @@ def test_export_cases_and_viewer_page(tmp_path: Path, monkeypatch: pytest.Monkey
     assert findings[1]["reference_clots"] == 1
     assert (out / "001" / "truth.nii.gz").stat().st_size > 0
     assert (out / "findings.json").is_file()
-    assert predicted_mask(probability, 0.5).max() == 2
-    assert predicted_mask(probability, 0.95).max() == 0
-    assert export_case(case, probability, tmp_path / "x", 0.5)["case_id"] == "001"
+    assert predicted_mask(logits, 2.0).max() == 2
+    assert predicted_mask(logits, 6.0).max() == 0
+    assert export_case(case, logits, tmp_path / "x", 2.0)["case_id"] == "001"
     page = build_page([StudyEntry("001", "ok", 1, 2, 2)], findings)
     assert "niivue.umd.js" in page
-    assert "Radiologist clots" in page
-    assert "false positive per scan" in page
-    assert "<script" not in build_page([StudyEntry("001", "ok", 1, 2, 2)])
+    assert "radiologist" in page
+    assert "false alarms per scan" in page
+    assert "niivue.umd.js" not in build_page([StudyEntry("001", "ok", 1, 2, 2)])
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CTPA_ARCHIVE_URL", "https://archive.invalid/x.zip")
@@ -377,8 +401,8 @@ def test_export_cases_and_viewer_page(tmp_path: Path, monkeypatch: pytest.Monkey
     )
 
 
-def test_operating_threshold_ignores_the_scans_own_fold(tmp_path: Path) -> None:
-    from ctpa_triage.clot.run import operating_threshold
+def test_operating_threshold_comes_from_the_models_own_validation_scans(tmp_path: Path) -> None:
+    from ctpa_triage.clot.run import operating_threshold, validation_thresholds
 
     derived = Derived(tmp_path)
     derived.folds.parent.mkdir(parents=True)
@@ -396,15 +420,39 @@ def test_operating_threshold_ignores_the_scans_own_fold(tmp_path: Path) -> None:
         }
 
     for fold, fp in ((0, 0.99), (1, 0.3)):
-        path = derived.result_path("model", fold)
+        path = derived.result_path("model", fold, "val")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"fold": fold, "cases": [case("x", fp)]}))
-    assert operating_threshold(derived, "a", 1) == pytest.approx(0.3)
-    assert operating_threshold(derived, "b", 1) == pytest.approx(0.9)
+    assert validation_thresholds(derived, 1) == pytest.approx({0: 0.9, 1: 0.3})
+    assert operating_threshold(derived, "a", 1) == pytest.approx(0.9)
+    assert operating_threshold(derived, "b", 1) == pytest.approx(0.3)
+
+
+def test_the_head_can_express_confidence() -> None:
+    """Regression (ADR 0005, second addendum): the v1 head could not exceed ~0.52."""
+    torch.manual_seed(0)
+    model = build_model(TINY)
+    x = torch.zeros(1, 1, 16, 16, 16)
+    x[..., 4:12, 4:12, 4:12] = 1.0
+    y = torch.zeros_like(x)
+    y[..., 4:12, 4:12, 4:12] = 1.0
+    optimiser = torch.optim.Adam(model.parameters(), lr=1e-2)
+    for _ in range(150):
+        optimiser.zero_grad()
+        loss = torch.nn.functional.binary_cross_entropy_with_logits(model(x), y)
+        backward: Any = loss.backward
+        backward()
+        optimiser.step()
+    probability = torch.sigmoid(model(x))
+    assert float(probability[y > 0].min()) > 0.95
+    assert float(probability[y == 0].max()) < 0.05
+
+
+_axcodes: Any = nib.aff2axcodes
+_apply: Any = nib.affines.apply_affine
 
 
 def test_export_vessels_copies_masks_and_flags_missing(tmp_path: Path) -> None:
-    import nibabel as nib
 
     nifti: Any = nib.Nifti1Image
 
@@ -415,6 +463,7 @@ def test_export_vessels_copies_masks_and_flags_missing(tmp_path: Path) -> None:
     out = tmp_path / "out"
     out.mkdir()
     assert export_vessels(seg, out) is False
+    nib.save(nifti(np.zeros((4, 4, 4), np.uint8), np.eye(4)), out / "ct.nii.gz")
     for name in VESSEL_FILES:
         data = np.zeros((4, 4, 4), np.uint8)
         data[1, 1, 1] = 7
@@ -422,11 +471,15 @@ def test_export_vessels_copies_masks_and_flags_missing(tmp_path: Path) -> None:
     assert export_vessels(seg, out) is True
     saved = nib.Nifti1Image.from_filename(out / "lung_veins.nii.gz")
     assert int(np.asanyarray(saved.dataobj).max()) == 1
+    assert _axcodes(saved.affine) == ("L", "P", "S")
+    nib.save(nifti(np.zeros((5, 4, 4), np.uint8), np.eye(4)), seg / "lung_veins.nii.gz")
+    with pytest.raises(ValueError, match="differs"):
+        export_vessels(seg, out)
 
     derived = Derived(tmp_path / "data")
     write_prepared(derived.prep, ["001"])
     derived.pred.mkdir(parents=True)
-    np.savez_compressed(derived.pred / "001.npz", probability=np.zeros((32, 32, 32), np.float16))
+    np.savez_compressed(derived.pred / "001.npz", logit=np.full((32, 32, 32), -10.0, np.float16))
     vessels = tmp_path / "vessels"
     (vessels / "seg_001").mkdir(parents=True)
     for name in VESSEL_FILES:
@@ -437,3 +490,88 @@ def test_export_vessels_copies_masks_and_flags_missing(tmp_path: Path) -> None:
     )
     assert findings[0]["vessels"] is True
     assert (tmp_path / "e" / "001" / "lung_arteries.nii.gz").is_file()
+
+
+def test_exported_orientation_matches_the_nrrd_direction(tmp_path: Path) -> None:
+    """A marker on the patient's left stays on the left from NRRD to NIfTI (LPS to RAS)."""
+
+    from ctpa_triage.clot.data import CROP_AFFINE
+    from ctpa_triage.clot.export import _save
+    from ctpa_triage.demo.nrrd import read_nrrd
+
+    voxels = np.zeros((4, 5, 6), np.int16)  # (z, y, x)
+    voxels[3, 1, 5] = 1  # high x = left, low y = anterior, high z = superior in LPS
+    header = (
+        "NRRD0004\ntype: short\ndimension: 3\nspace: left-posterior-superior\n"
+        "sizes: 6 5 4\nspace directions: (1.5,0,0) (0,1.5,0) (0,0,1.5)\n"
+        "kinds: domain domain domain\nendian: little\nencoding: raw\n\n"
+    )
+    (tmp_path / "a.nrrd").write_bytes(header.encode() + voxels.astype("<i2").tobytes())
+    read = read_nrrd(tmp_path / "a.nrrd").voxels
+    _save((read > 0).astype(np.uint8), tmp_path / "m.nii.gz")
+    image = nib.Nifti1Image.from_filename(tmp_path / "m.nii.gz")
+    assert _axcodes(image.affine) == ("L", "P", "S")
+    x, y, z = (int(v[0]) for v in np.nonzero(np.asanyarray(image.dataobj)))
+    world = _apply(image.affine, (x, y, z))
+    assert world[0] < 0  # RAS world: negative x is the patient's left
+    assert y == 1  # a low y index stays at the anterior end (axcode P: y grows to posterior)
+    assert world[2] > 0  # superior
+    assert np.array_equal(image.affine, CROP_AFFINE)
+
+
+def test_exported_outcomes_equal_the_headline_rule(tmp_path: Path) -> None:
+    """Found or missed in findings.json is the same call the headline makes at that threshold."""
+    from ctpa_triage.clot.export import export_case
+    from ctpa_triage.clot.froc import (
+        CANDIDATE_THRESHOLD,
+        OPERATING_THRESHOLD,
+        evaluate_case,
+        find_candidates,
+    )
+
+    case = synthetic_case("001", clots=2, seed=0)
+    logits = np.full(case.labels.shape, -10.0, dtype=np.float32)
+    logits[case.labels == 1] = 12.0
+    logits[case.labels == 2] = 3.0
+    saved = logits.astype(np.float16).astype(np.float32)
+    result = evaluate_case(
+        "001",
+        case.labels,
+        find_candidates(saved, CANDIDATE_THRESHOLD),
+        find_candidates(saved, OPERATING_THRESHOLD),
+        [],
+        case.clot_volume_mm3,
+    )
+    for threshold in (2.0, 5.0, 13.0):
+        finding = export_case(case, saved, tmp_path / str(threshold), threshold)
+        headline_found = sum(s is not None and s >= threshold for s in result.clot_scores)
+        assert finding["reference_found"] == headline_found
+
+
+def test_lung_outline_drops_a_loose_pocket_of_air() -> None:
+    from ctpa_triage.clot.export import lung_outline
+
+    image = np.full((30, 30, 30), 40, dtype=np.int16)
+    image[5:15, 5:25, 5:12] = -800  # left lung
+    image[5:15, 5:25, 16:23] = -800  # right lung
+    image[22:25, 14:17, 14:17] = -800  # small pocket of air below
+    outline = lung_outline(image)
+    assert outline[10, 10, 8] == 1
+    assert outline[10, 10, 20] == 1
+    assert outline[23, 15, 15] == 0
+    assert lung_outline(np.full((8, 8, 8), 40, dtype=np.int16)).max() == 0
+
+
+def test_clot_sampling_picks_small_clots_as_often_as_large_ones() -> None:
+    labels = np.zeros((40, 40, 40), dtype=np.uint8)
+    labels[2:30, 2:30, 2:30] = 1
+    labels[35:37, 35:37, 35:37] = 2
+    image = np.zeros(labels.shape, dtype=np.float32)
+    small = {"voxel": 0, "clot": 0}
+    for mode in small:
+        rng = np.random.default_rng(0)
+        for _ in range(200):
+            _patch, label = sample_patch(image, labels, 6, rng, 1.0, mode)
+            small[mode] += int(label.sum() > 0 and label.sum() <= 8)
+    assert small["voxel"] < 10
+    assert 60 < small["clot"] < 140

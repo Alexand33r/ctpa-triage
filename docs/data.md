@@ -10,7 +10,7 @@ studies used for the throughput measurement in section 3.
 |---|---|---|
 | RSPECT (RSNA-STR Pulmonary Embolism CT) | Primary: training and internal test | Metadata and archive index in hand; images read in place by range requests |
 | INSPECT (Stanford AIMI) | External validation | Metadata in hand; scans are streamed at evaluation time and never stored |
-| CAD-PE | Demo images for the pipeline page (CC BY) | 91 volumes held locally; 3 rendered for the demo |
+| CAD-PE | Clot localization training and evaluation; every image in the demo (CC BY 4.0) | 91 volumes held locally; 3 shown in the demo |
 
 ## 2. RSPECT
 
@@ -52,7 +52,7 @@ Every image entry is deflate-compressed.
 | Median compressed size per study | 64.4 MB | 63.8 MB |
 
 The central directory lists 1,953,310 entries: 1,937,447 images, 15,860 directory entries and the 3
-CSV files. The sum of compressed entry sizes is 533.22 GB. `train.csv` covers all 7,279 training
+CSV files. The sum of compressed entry sizes of the whole archive, test portion included, is 533.22 GB; the train rows alone are 491.59 GB compressed (903.0 GB uncompressed). `train.csv` covers all 7,279 training
 studies in the archive, and `test.csv` lists all 650 test studies.
 
 ### Label definitions
@@ -109,7 +109,9 @@ both.
 - Studies come from 5 countries: Australia, Brazil, Canada, Turkey and the United States.
 - Two institutions contributed 60.2% and 28.7% of the positive training studies (Colak et al.
   2023).
-- Each study contains one series, and each site contributed one study per patient.
+- Each study contains one series. One study per patient is the dataset's documented design as
+  recorded earlier in this file; it is an assumption here, not verified: the archive has no
+  patient identifier.
 - The training portion was annotated by a single reader. The test portion was read by three
   readers, but its labels are not in the archive.
 
@@ -120,8 +122,9 @@ remain in 1 of the 3 headers inspected.
 
 ### Split unit
 
-Splits are made at study level. Because each site contributed one study per patient, this is
-effectively a patient-level split within each site.
+Splits are made at study level. If each study is a different patient (an assumption, see above;
+there is no patient id to check it), this is a patient-level split. If a patient had two studies,
+the train and test splits could share a patient.
 
 ## 3. RSPECT storage and streaming
 
@@ -178,7 +181,7 @@ done studies are `ok` 6,854, `narrow` 195, `short_extent` 55 and `implausible_vo
 manifest column `non_chest` marks 3 studies that do not show a chest (s0707, s5011 and s5031). It
 is a label, and those studies stay in the store.
 
-## CAD-PE (demo images)
+## CAD-PE (clot localization and demo images)
 
 CAD-PE is distributed through IEEE DataPort (DOI 10.21227/9bw7-6823, https://ieee-dataport.org/open-access/cad-pe).
 The dataset page states the license as Creative Commons Attribution (checked 2026-12-28; the
@@ -356,3 +359,14 @@ Imaging (AIMI). AIMI curated a publicly available imaging data repository contai
 imaging and data from Stanford Health Care, the Stanford Children's Hospital, the University
 Healthcare Alliance and Packard Children's Health Alliance clinics provisioned for research use by
 the Stanford Medicine Research Data Repository (STARR).
+
+### CAD-PE reference marks and folds
+
+The CAD-PE challenge paper (Gonzalez et al., arXiv 2003.13440) says the 91 scans were annotated
+by at least one radiologist who segmented all visible pulmonary emboli. Who marked which scan is
+not documented, so the repository says "reference marks". One scan per patient is assumed and
+not verified. Scans 002 and 031 have empty masks, so 89 of 91 contain clots; 317 clots in total,
+6 of them lost when resampled to 1.5 mm. The cross-validation folds (case ids only, seed 42) are in
+`docs/folds.json` (JSON content identical to the file on disk, plus a final newline); sha256 `e4c8b3a8fd4b2cf05213a5b2f7b0aafaa2c79adbef7d580e4e552bac1095c437`.
+All 182 image and mask files are `left-posterior-superior` NRRD volumes with positive,
+axis-aligned directions (checked 2026-12-30).

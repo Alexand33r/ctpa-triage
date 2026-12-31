@@ -10,6 +10,76 @@
   "model_central": 1,
   "operating_fp_per_scan": 1,
   "score_threshold": 0.514,
+  "lost_clots": 0,
+  "clots": [
+   {
+    "id": 1,
+    "outcome": "missed",
+    "volume_ml": 0.09,
+    "central": false,
+    "centre": [
+     54.7,
+     140.2,
+     39.0
+    ]
+   },
+   {
+    "id": 2,
+    "outcome": "found",
+    "volume_ml": 63.65,
+    "central": true,
+    "centre": [
+     99.3,
+     128.2,
+     75.1
+    ]
+   },
+   {
+    "id": 3,
+    "outcome": "missed",
+    "volume_ml": 0.06,
+    "central": false,
+    "centre": [
+     179.1,
+     142.8,
+     53.6
+    ]
+   },
+   {
+    "id": 4,
+    "outcome": "missed",
+    "volume_ml": 0.12,
+    "central": false,
+    "centre": [
+     62.3,
+     146.8,
+     60.6
+    ]
+   },
+   {
+    "id": 5,
+    "outcome": "missed",
+    "volume_ml": 8.1,
+    "central": true,
+    "centre": [
+     154.9,
+     140.1,
+     98.9
+    ]
+   },
+   {
+    "id": 6,
+    "outcome": "missed",
+    "volume_ml": 0.82,
+    "central": true,
+    "centre": [
+     165.7,
+     120.5,
+     91.8
+    ]
+   }
+  ],
+  "false_alarms": [],
   "vessels": true
  },
  {
@@ -23,6 +93,43 @@
   "model_central": 0,
   "operating_fp_per_scan": 1,
   "score_threshold": 0.514,
+  "lost_clots": 0,
+  "clots": [
+   {
+    "id": 1,
+    "outcome": "missed",
+    "volume_ml": 1.45,
+    "central": false,
+    "centre": [
+     69.0,
+     134.9,
+     15.5
+    ]
+   },
+   {
+    "id": 2,
+    "outcome": "missed",
+    "volume_ml": 0.48,
+    "central": false,
+    "centre": [
+     131.8,
+     135.8,
+     22.8
+    ]
+   },
+   {
+    "id": 3,
+    "outcome": "missed",
+    "volume_ml": 0.71,
+    "central": false,
+    "centre": [
+     149.6,
+     118.3,
+     27.5
+    ]
+   }
+  ],
+  "false_alarms": [],
   "vessels": true
  },
  {
@@ -36,6 +143,153 @@
   "model_central": 1,
   "operating_fp_per_scan": 1,
   "score_threshold": 0.507,
+  "lost_clots": 0,
+  "clots": [
+   {
+    "id": 1,
+    "outcome": "missed",
+    "volume_ml": 0.36,
+    "central": false,
+    "centre": [
+     134.4,
+     132.6,
+     47.7
+    ]
+   },
+   {
+    "id": 2,
+    "outcome": "found",
+    "volume_ml": 14.7,
+    "central": true,
+    "centre": [
+     58.8,
+     111.0,
+     64.6
+    ]
+   },
+   {
+    "id": 3,
+    "outcome": "missed",
+    "volume_ml": 0.07,
+    "central": false,
+    "centre": [
+     135.3,
+     129.7,
+     54.5
+    ]
+   },
+   {
+    "id": 4,
+    "outcome": "missed",
+    "volume_ml": 0.25,
+    "central": false,
+    "centre": [
+     134.5,
+     118.2,
+     59.8
+    ]
+   },
+   {
+    "id": 5,
+    "outcome": "missed",
+    "volume_ml": 0.68,
+    "central": true,
+    "centre": [
+     130.6,
+     122.7,
+     75.1
+    ]
+   },
+   {
+    "id": 6,
+    "outcome": "missed",
+    "volume_ml": 0.04,
+    "central": false,
+    "centre": [
+     142.6,
+     90.6,
+     76.7
+    ]
+   },
+   {
+    "id": 7,
+    "outcome": "found",
+    "volume_ml": 0.88,
+    "central": true,
+    "centre": [
+     136.0,
+     95.6,
+     82.3
+    ]
+   },
+   {
+    "id": 8,
+    "outcome": "found",
+    "volume_ml": 0.36,
+    "central": true,
+    "centre": [
+     62.0,
+     86.3,
+     85.7
+    ]
+   },
+   {
+    "id": 9,
+    "outcome": "found",
+    "volume_ml": 0.17,
+    "central": false,
+    "centre": [
+     54.0,
+     99.2,
+     91.1
+    ]
+   },
+   {
+    "id": 10,
+    "outcome": "found",
+    "volume_ml": 0.16,
+    "central": true,
+    "centre": [
+     124.8,
+     110.4,
+     91.4
+    ]
+   },
+   {
+    "id": 11,
+    "outcome": "found",
+    "volume_ml": 2.5,
+    "central": false,
+    "centre": [
+     64.4,
+     106.8,
+     95.5
+    ]
+   },
+   {
+    "id": 12,
+    "outcome": "found",
+    "volume_ml": 0.13,
+    "central": false,
+    "centre": [
+     132.0,
+     121.1,
+     95.1
+    ]
+   },
+   {
+    "id": 13,
+    "outcome": "found",
+    "volume_ml": 0.4,
+    "central": false,
+    "centre": [
+     131.6,
+     111.3,
+     98.9
+    ]
+   }
+  ],
+  "false_alarms": [],
   "vessels": true
  }
 ]

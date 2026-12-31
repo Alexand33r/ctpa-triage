@@ -85,6 +85,26 @@ def _interval_dict(metrics: dict[str, Any]) -> dict[str, dict[str, float]]:
     }
 
 
+def embedding_baseline(data_dir: Path) -> tuple[pd.DataFrame, dict[str, float]]:
+    """Refit the B2 probe on the saved embeddings and return the test table and its scores.
+
+    Same data, grid and rule as ``run_test``, so the scores are the ones already published;
+    ADR 0006 needs them per study for a paired comparison.
+    """
+    layout = EvalLayout.at(data_dir)
+    table, matrix = _table(layout)
+    masks = {name: (table["split"] == name).to_numpy() for name in ("train", "val", "test")}
+    labels = {
+        name: table.loc[mask, "label"].to_numpy(dtype=np.int64) for name, mask in masks.items()
+    }
+    probe = fit_embedding_probe(
+        matrix[masks["train"]], labels["train"], matrix[masks["val"]], labels["val"]
+    )
+    test = table[masks["test"]].reset_index(drop=True)
+    scores = probe.score(matrix[masks["test"]])
+    return test, {str(i): float(s) for i, s in zip(test["study_id"], scores, strict=True)}
+
+
 def run_test(data_dir: Path) -> dict[str, Any]:
     """Tune on validation, score test once and write the aggregate result.
 
