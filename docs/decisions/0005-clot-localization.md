@@ -252,3 +252,22 @@ arm: the 0.03 margin is a rule, not a significance test, and the report says so.
 protocol (thresholds from each model's own validation scans), publish next to v1 and v2
 whatever it shows, release `clot-weights-v3`. FUMPE (35 scans) is used only if its figshare item
 shows CC BY or CC0; otherwise it is skipped. No model work after v3.
+
+## Addendum 2026-12-31 (sixth): pilot results, v3 = pilot A
+
+Judged only on the validation scans of folds 0 and 1 (folds 1 and 2), mean sensitivity at 1, 2
+and 4 false positives per scan over both folds (curve values, one seed per arm):
+
+| Arm | Fold 0 (1, 2, 4 FP) | Fold 1 (1, 2, 4 FP) | Mean |
+|---|---|---|---|
+| v2 | 0.568, 0.614, 0.705 | 0.407, 0.500, 0.574 | 0.561 |
+| A: clot-balanced sampling, 35 epochs | 0.591, 0.659, 0.705 | 0.500, 0.556, 0.611 | 0.604 |
+| B: A with 140 epochs | 0.568, 0.636, 0.682 | 0.370, 0.426, 0.519 | 0.534 |
+
+A beats v2 by 0.042, above the 0.03 margin, and B is worse than both (higher validation Dice,
+0.39 to 0.40, but fewer clots found at the same false alarm rates). Rule applied as written: A
+replaces v2. B is dropped; longer training does not help detection here. This is one seed on
+36 scans, so the margin is a rule, not a significance test. Folds 2 to 4 are now trained with
+the same settings (version directory `v3a`, called v3 in text) and the test folds are scored
+once with thresholds from each model's own validation scans. v1 and v2 test results were seen
+before, so this is development, not a blind test. FUMPE was not used (licence not confirmed).
