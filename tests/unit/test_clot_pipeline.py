@@ -495,7 +495,8 @@ def test_export_vessels_copies_masks_and_flags_missing(tmp_path: Path) -> None:
 def test_exported_orientation_matches_the_nrrd_direction(tmp_path: Path) -> None:
     """A marker on the patient's left stays on the left from NRRD to NIfTI (LPS to RAS)."""
 
-    from ctpa_triage.clot.export import CROP_AFFINE, _save
+    from ctpa_triage.clot.data import CROP_AFFINE
+    from ctpa_triage.clot.export import _save
     from ctpa_triage.demo.nrrd import read_nrrd
 
     voxels = np.zeros((4, 5, 6), np.int16)  # (z, y, x)

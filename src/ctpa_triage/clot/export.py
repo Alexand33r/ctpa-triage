@@ -10,18 +10,13 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy import ndimage
 
-from ctpa_triage.clot.data import MODEL_MM, PreparedCase
+from ctpa_triage.clot.data import CROP_AFFINE, MODEL_MM, PreparedCase
 from ctpa_triage.clot.froc import CANDIDATE_THRESHOLD, find_candidates, is_central
 
 OPERATING_FP_PER_SCAN = 1
 
 WINDOW_HU = (-150.0, 450.0)
 ML_PER_MM3 = 1e-3
-
-
-# CAD-PE volumes are left-posterior-superior (x to the patient's left, y posterior, z superior;
-# `read_nrrd` enforces it). NIfTI affines are right-anterior-superior, so x and y get a minus sign.
-CROP_AFFINE = np.diag([-MODEL_MM, -MODEL_MM, MODEL_MM, 1.0])
 
 
 def _save(array: NDArray[np.uint8], path: Path) -> None:

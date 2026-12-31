@@ -1,7 +1,7 @@
 import json
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import nibabel as nib
 import numpy as np
@@ -23,7 +23,14 @@ from ctpa_triage.clot.anatomy import (
     filter_candidates,
     run_comparison,
 )
-from ctpa_triage.clot.data import make_folds, read_folds, write_folds
+from ctpa_triage.clot.data import (
+    CROP_AFFINE,
+    PreparedCase,
+    make_folds,
+    read_folds,
+    save_prepared,
+    write_folds,
+)
 from ctpa_triage.clot.froc import Candidates, CaseResult
 from ctpa_triage.clot.run import Derived
 from ctpa_triage.clot.vessels import VesselError, segment_all, write_hu_crop
@@ -198,3 +205,16 @@ def test_cli_vessels(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(cli_module, "segment_all", fail)
     assert runner.invoke(app, ["clot", "vessels", "--executable", "x"]).exit_code == 1
+
+
+def test_crop_for_totalsegmentator_has_the_nrrd_orientation(tmp_path: Path) -> None:
+    prep = tmp_path / "prep"
+    image = np.zeros((4, 5, 6), dtype=np.int16)
+    image[1, 2, 3] = 500
+    save_prepared(
+        PreparedCase("007", image, np.zeros_like(image, dtype=np.uint8), 1.5, {}, [], "ok"), prep
+    )
+    write_hu_crop(prep, "007", tmp_path / "007.nii.gz")
+    loaded: Any = nib.load(tmp_path / "007.nii.gz")
+    assert np.array_equal(loaded.affine, CROP_AFFINE)
+    assert cast(Any, nib).aff2axcodes(loaded.affine) == ("L", "P", "S")

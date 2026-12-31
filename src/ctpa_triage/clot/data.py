@@ -20,6 +20,10 @@ from ctpa_triage.preprocessing.spec import DEFAULT_SPEC, PreprocessSpec
 from ctpa_triage.preprocessing.transform import PreprocessedVolume, preprocess_volume
 
 MODEL_MM = 1.5
+# CAD-PE volumes are left-posterior-superior (x to the patient's left, y posterior, z superior;
+# `read_nrrd` enforces it). NIfTI affines are right-anterior-superior, so x and y get a minus sign.
+# Every NIfTI of the model grid, written for TotalSegmentator or for the viewer, uses this.
+CROP_AFFINE = np.diag([-MODEL_MM, -MODEL_MM, MODEL_MM, 1.0])
 FOLD_COUNT = 5
 FOLD_SEED = 42
 PREP_VERSION = "v1"

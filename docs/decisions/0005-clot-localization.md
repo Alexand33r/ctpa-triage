@@ -197,7 +197,7 @@ for the same scan and threshold. v1 files keep their probability volumes and are
 
 Written before any v2 test result was produced or read. Three AI reviewers (a sceptical chest
 radiologist, an ML scientist and a data engineer; no clinician took part) read the code and
-documents. See `docs/ai-review-2026-12-30.md`. Changes that touch evaluation:
+documents. Changes that touch evaluation:
 
 - **No numeric change to the protocol.** The FROC code used the sentinel `1.0 + 1e-9` as "above
   every score", which was right for probabilities but wrong for logits (scores above 1) and let

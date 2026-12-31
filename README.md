@@ -24,8 +24,7 @@ What exists, in plain words:
 
 [Live 3D demo](https://alexand33r.github.io/ctpa-triage/demo/) (built from v1) ·
 [results](docs/clot-results.md) · [model card](docs/model-card.md) ·
-[ADR 0005](docs/decisions/0005-clot-localization.md) ·
-[AI review of this project](docs/ai-review-2026-12-30.md) · [claims register](docs/claims.md)
+[ADR 0005](docs/decisions/0005-clot-localization.md)
 
 ## Motivation
 

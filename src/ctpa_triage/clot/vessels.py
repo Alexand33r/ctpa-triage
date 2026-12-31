@@ -12,7 +12,7 @@ from typing import Any
 import nibabel as nib
 import numpy as np
 
-from ctpa_triage.clot.data import MODEL_MM, load_prepared
+from ctpa_triage.clot.data import CROP_AFFINE, load_prepared
 
 _NIFTI: Any = nib.Nifti1Image
 
@@ -24,7 +24,7 @@ class VesselError(Exception):
 def write_hu_crop(prep_dir: Path, case_id: str, path: Path) -> None:
     """Write the 1.5 mm HU crop of a scan as NIfTI, the input TotalSegmentator reads."""
     image = np.transpose(load_prepared(prep_dir, case_id).image, (2, 1, 0)).astype(np.int16)
-    nib.save(_NIFTI(image, np.diag([MODEL_MM, MODEL_MM, MODEL_MM, 1.0])), path)
+    nib.save(_NIFTI(image, CROP_AFFINE), path)
 
 
 def segment_all(

@@ -2,7 +2,7 @@
 
 Research use only. Not a medical device and not for diagnosis or patient care. The reviews of
 this project's code and documents were done by AI systems; no clinician reviewed, approved or
-validated anything here (`docs/ai-review-2026-12-30.md`).
+validated anything here.
 
 ## Intended use and out of scope
 Intended: to study, on one open dataset, how well a 3D network points at filling defects in
