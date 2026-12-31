@@ -41,10 +41,14 @@ METRICS = (
 )
 
 
+# The model the project publishes: clot-balanced sampling, ADR 0005 sixth addendum.
+FINAL_VERSION = "v3a"
+
+
 class Derived:
     """Paths under ``<data_dir>/cadpe/derived``."""
 
-    def __init__(self, data_dir: Path, version: str = "v2") -> None:
+    def __init__(self, data_dir: Path, version: str = FINAL_VERSION) -> None:
         self.cadpe = data_dir / "cadpe"
         self.root = self.cadpe / "derived"
         self.prep = self.root / "prep-v1"

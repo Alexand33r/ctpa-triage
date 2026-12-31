@@ -34,7 +34,7 @@ class TrainConfig:
     epochs: int = 35
     learning_rate: float = 1e-3
     foreground_fraction: float = 0.5
-    sampling: str = "voxel"
+    sampling: str = "clot"
     validate_every: int = 5
     seed: int = 42
     overlap: float = 0.5

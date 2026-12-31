@@ -26,6 +26,7 @@ from ctpa_triage.clot.headline import (
     select_cases,
 )
 from ctpa_triage.clot.run import (
+    FINAL_VERSION,
     METHODS,
     Derived,
     build_report,
@@ -545,7 +546,9 @@ def demo_build_command(
         typer.Option(help="CAD-PE case to render, such as 001. Repeatable. Default: 001 003 005."),
     ] = None,
     out: Annotated[Path, typer.Option(help="Output directory of the page.")] = DEMO_DIR,
-    version: Annotated[str, typer.Option(help="Result version to quote: v1 or v2.")] = "v2",
+    version: Annotated[str, typer.Option(help="Result version to quote, such as v3a.")] = (
+        FINAL_VERSION
+    ),
 ) -> None:
     """Render the preprocessing stages of CAD-PE cases and write the static demo page.
 
@@ -695,9 +698,10 @@ def clot_anatomy_command(
     out: Annotated[Path, typer.Option(help="Markdown file to write.")] = Path(
         "docs/clot-anatomy.md"
     ),
+    version: Annotated[str, typer.Option(help="Model version to filter.")] = FINAL_VERSION,
 ) -> None:
     """Score the anatomy filter on all folds and write the paired comparison."""
-    derived = Derived(_settings().data_dir)
+    derived = Derived(_settings().data_dir, version)
     try:
         path = run_comparison(derived)
     except (ClotDataError, OSError) as error:
@@ -716,7 +720,9 @@ def clot_train_command(
     sampling: Annotated[
         str, typer.Option(help="Patch centre: voxel (random clot voxel) or clot (random clot).")
     ] = TrainConfig.sampling,
-    version: Annotated[str, typer.Option(help="Output version, such as v2, v3a or v3b.")] = "v2",
+    version: Annotated[str, typer.Option(help="Output version, such as v2 or v3a.")] = (
+        FINAL_VERSION
+    ),
 ) -> None:
     """Train the U-Net of one fold; rerun the same command to resume."""
     if sampling not in ("voxel", "clot"):
@@ -739,7 +745,9 @@ def clot_evaluate_command(
     split: Annotated[
         str, typer.Option(help="test, or val for the model's own validation scans.")
     ] = "test",
-    version: Annotated[str, typer.Option(help="Model version to score: v2, v3a, v3b.")] = "v2",
+    version: Annotated[str, typer.Option(help="Model version to score, such as v3a.")] = (
+        FINAL_VERSION
+    ),
 ) -> None:
     """Score the test (or validation) scans of the given folds (default all five)."""
     if split not in ("test", "val"):
@@ -765,10 +773,11 @@ def clot_report_command(
     out: Annotated[Path, typer.Option(help="Markdown file to write.")] = Path(
         "docs/clot-results.md"
     ),
+    version: Annotated[str, typer.Option(help="Model version to report.")] = FINAL_VERSION,
 ) -> None:
     """Write the aggregate localization results of every method that has results."""
     settings = _settings()
-    out.write_text(build_report(Derived(settings.data_dir)))
+    out.write_text(build_report(Derived(settings.data_dir, version)))
     typer.echo(f"wrote {out}")
 
 
