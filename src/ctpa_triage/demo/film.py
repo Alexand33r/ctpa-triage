@@ -1,8 +1,10 @@
 """The explainer film: real CAD-PE scans, smooth 3D surfaces, plain-words labels and numbers.
 
-Nine shots (hook, why it matters, anatomy, the doctor's marks, the model's answer, an honest
-miss, how it was built, results, end card). Everything drawn comes from the exported scans and
-the result files; labels are asserted to stay in the safe area and off the 3D model. Each shot is
+The story is "Is there a clot? Where is it? How sure can we be?": question card, hook, why it
+matters, anatomy, the doctor's marks, the model's answer, an honest miss, how it was built,
+results, a worklist illustration with the real RSPECT result, end card. Everything drawn comes
+from the exported scans and the result files; labels are asserted to stay in the safe area and
+off the 3D model. Each shot is
 a function of its progress ``t`` in 0..1, so any moment can be rendered on its own.
 """
 
@@ -18,6 +20,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from ctpa_triage.clot.headline import Headline
 from ctpa_triage.demo.flow import Flow, along, stream
+from ctpa_triage.demo.joint import JointSummary
 from ctpa_triage.demo.palette import ARTERIES, BY_KEY, DOCTOR, Layer, Rgb
 from ctpa_triage.demo.scene3d import (
     BACKGROUND,
@@ -270,9 +273,20 @@ def slice_image(scene: Scene, index: int, side: int, marks: bool = False) -> Ima
     return Image.fromarray(rgb).resize((side, side), Image.Resampling.BILINEAR)
 
 
-def slice_of(scene: Scene, clot: ClotMesh) -> int:
-    """Index of the CT slice that passes through the clot's centre."""
-    return int(np.clip(round(clot.centre[2] / VOXEL_MM), 0, scene.ct.shape[2] - 1))
+def slice_of(clot: ClotMesh) -> int:
+    """Index of the CT slice with clot voxels that is nearest to the clot's centre."""
+    levels = clot.voxels[:, 2]
+    return int(levels[np.argmin(np.abs(levels - clot.centre[2] / VOXEL_MM))])
+
+
+def ring_point(clot: ClotMesh) -> tuple[int, int]:
+    """The clot voxel on its slice nearest the middle of the clot there, as (x, y).
+
+    A branched clot's centroid can lie outside the clot; this point never does.
+    """
+    here = clot.voxels[clot.voxels[:, 2] == slice_of(clot), :2]
+    nearest = here[int(np.argmin(((here - here.mean(axis=0)) ** 2).sum(axis=1)))]
+    return int(nearest[0]), int(nearest[1])
 
 
 def ring_on(
@@ -281,7 +295,8 @@ def ring_on(
     """Draw a ring around ``clot`` on a slice image of the scene (display only)."""
     draw = ImageDraw.Draw(image)
     scale = image.width / scene.ct.shape[0]
-    cx, cy = clot.centre[0] / VOXEL_MM * scale, clot.centre[1] / VOXEL_MM * scale
+    x, y = ring_point(clot)
+    cx, cy = (x + 0.5) * scale, (y + 0.5) * scale
     r = radius or max(20.0, 0.12 * image.width)
     draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=color, width=4)
     return image
@@ -289,15 +304,16 @@ def ring_on(
 
 def slice_with_ring(scene: Scene, clot: ClotMesh, side: int, color: Rgb) -> Image.Image:
     """The slice through ``clot`` with a ring around it."""
-    return ring_on(slice_image(scene, slice_of(scene, clot), side), scene, clot, color)
+    return ring_on(slice_image(scene, slice_of(clot), side), scene, clot, color)
 
 
 def crop_around(scene: Scene, clot: ClotMesh, side: int, marks: bool = False) -> Image.Image:
     """A square close-up of the slice through ``clot``, centred on it."""
-    full = slice_image(scene, slice_of(scene, clot), scene.ct.shape[0], marks)
+    full = slice_image(scene, slice_of(clot), scene.ct.shape[0], marks)
     half = 40
-    cx = int(np.clip(clot.centre[0] / VOXEL_MM, half, scene.ct.shape[0] - half))
-    cy = int(np.clip(clot.centre[1] / VOXEL_MM, half, scene.ct.shape[1] - half))
+    x, y = ring_point(clot)
+    cx = int(np.clip(x, half, scene.ct.shape[0] - half))
+    cy = int(np.clip(y, half, scene.ct.shape[1] - half))
     return full.crop((cx - half, cy - half, cx + half, cy + half)).resize(
         (side, side), Image.Resampling.BILINEAR
     )
@@ -326,10 +342,26 @@ class Shot:
 # --------------------------------------------------------------------------- 1 and 2: hook, why
 
 
+QUESTIONS = ("Is there a clot?", "Where is it?", "How sure can we be?")
+
+
+def question() -> Shot:
+    """Opening card: the three questions the film answers, one after another."""
+
+    def render(t: float) -> Frame:
+        canvas = Canvas(blank())
+        for index, line in enumerate(QUESTIONS):
+            if t >= 0.25 * index:
+                canvas.text((SAFE, 300 + 170 * index), line, 92, width=1730, weight=700)
+        return canvas.done()
+
+    return Shot("question", 6.0, render, ((0.05, 0.95, " ".join(QUESTIONS)),))
+
+
 def hook(scene: Scene) -> Shot:
     """Shot 1: the real scan scrolls to the slice with a clot, and the clot is ringed."""
     target = max(scene.clots, key=lambda c: c.volume_ml)
-    last = slice_of(scene, target)
+    last = slice_of(target)
     slices = scene.ct.shape[2]
     sentence = "Somewhere in these images is a blood clot."
     reveal = "Here it is, marked by a doctor."
@@ -667,7 +699,7 @@ def answer(stage: Stage) -> Shot:
                     panel=True,
                 )
                 return
-            canvas.text((SAFE, 56), "What the AI found", 56, width=LEFT, weight=650, panel=True)
+            canvas.text((SAFE, 56), QUESTIONS[1], 56, width=LEFT, weight=650, panel=True)
             canvas.counters(150, [("found", found), ("missed", missed), ("false_alarm", alarms)])
             if landing > 0.4:
                 canvas.inset(
@@ -940,19 +972,30 @@ def how_it_works(scene: Scene, frame3d: Callable[[], Frame]) -> Shot:
 # --------------------------------------------------------------------------- 8, 9: results, end
 
 
-def results(head: Headline) -> Shot:
-    """Shot 8: whole numbers from the result files and a dot grid of every marked clot."""
+def results(head: Headline, strict: int | None = None) -> Shot:
+    """Shot 8: whole numbers from the result files and a dot grid of every marked clot.
+
+    ``strict`` is the number of clots found under the stricter 10% coverage rule.
+    """
     clots = sorted(head.clots, key=lambda c: c.volume_mm3)
     groups = ("small", "medium", "large")
     sentence = (
         f"Found {head.found} of {len(clots)} marked clots, "
         f"with {head.fp_per_scan:.1f} false alarms per scan."
     )
+    near, far = head.group("central"), head.group("peripheral")
+    footnotes = [
+        "Solid dot: found. Dot with a ring: missed.",
+        f"Near chest centre: {near[0]} of {near[1]}. Far: {far[0]} of {far[1]}.",
+    ]
+    if strict is not None:
+        footnotes.append(f"Stricter rule, at least 10% covered: {strict} of {len(clots)}.")
 
     def render(t: float) -> Frame:
-        reveal = ease(part(t, 0.05, 0.7))
+        reveal = ease(part(t, 0.15, 0.55))
         canvas = Canvas(blank())
-        canvas.text((SAFE, 44), sentence, 62, width=1730, weight=700)
+        title = QUESTIONS[2] if t < 0.15 else sentence
+        canvas.text((SAFE, 44), title, 58, width=1730, weight=700)
         for column, name in enumerate(groups):
             members = [c for c in clots if head.group_of(c) == name]
             found, total = head.group(name)
@@ -966,16 +1009,63 @@ def results(head: Headline) -> Shot:
                 cx, cy = x0 + 20 + (k % GRID_COLUMNS) * 41, 480 + (k // GRID_COLUMNS) * 46
                 key = "found" if clot.found else "missed"
                 canvas.mark((cx, cy), 13, key, BY_KEY[key].color)
-        canvas.text(
-            (SAFE, 960),
-            "Solid dot: found. Dot with a ring: missed. Small clots are the hard part.",
-            34,
-            MUTED,
-            1730,
-        )
+        step = max(0, min(len(footnotes) - 1, int(part(t, 0.4, 1.0) * len(footnotes))))
+        canvas.text((SAFE, 950), footnotes[step], 46, TEXT, 1730, 650)
         return canvas.done()
 
-    return Shot("results", 12.0, render, ((0.05, 0.95, sentence),))
+    spans = tuple(
+        (0.4 + 0.6 * k / len(footnotes), 0.39 + 0.6 * (k + 1) / len(footnotes), text)
+        for k, text in enumerate(footnotes)
+    )
+    return Shot("results", 15.0, render, ((0.16, 0.39, sentence), *spans))
+
+
+# Invented scores for the illustration only: no real scan, patient or model output.
+WORKLIST_SCORES = (0.22, 0.64, 0.12, 0.91, 0.38, 0.77, 0.30)
+ROW_TOP, ROW_STEP, ROW_X = 250, 104, 960
+
+
+def worklist(joint: JointSummary) -> Shot:
+    """A waiting list re-orders by model score (an illustration), then the real RSPECT result."""
+    order = sorted(range(len(WORKLIST_SCORES)), key=lambda k: -WORKLIST_SCORES[k])
+    tag = "Illustration, not real patients."
+    lines = (
+        "Could it sort a waiting list?",
+        f"Tested on {joint.studies:,} scans from other hospitals.",
+        joint.score_text,
+        "0.50 is guessing, 1.00 is perfect.",
+        joint.verdict,
+        joint.alarm_text,
+    )
+    starts = (0.1, 0.34, 0.47, 0.6, 0.71, 0.85, 1.0)
+
+    def render(t: float) -> Frame:
+        canvas = Canvas(blank())
+        canvas.text((SAFE, 56), QUESTIONS[0], 62, width=780, weight=700)
+        move = ease(part(t, 0.15, 0.32))
+        for scan, score in enumerate(WORKLIST_SCORES):
+            row = scan + (order.index(scan) - scan) * move
+            y = int(ROW_TOP + row * ROW_STEP)
+            # A card on its way up swings out to the left, so passing cards stay readable.
+            x = ROW_X - (int(110 * np.sin(np.pi * move)) if order.index(scan) < scan else 0)
+            canvas.draw.rounded_rectangle(
+                (x, y, x + 864, y + 84), 14, fill=(*PANEL, 255), outline=(70, 84, 108), width=2
+            )
+            name = f"Scan {chr(ord('A') + scan)}"
+            canvas.draw.text((x + 30, y + 22), name, fill=TEXT, font=font(34, 650))
+            left = x + 240
+            canvas.draw.rounded_rectangle((left, y + 30, left + 590, y + 54), 12, fill=(52, 64, 84))
+            canvas.draw.rounded_rectangle(
+                (left, y + 30, left + int(590 * score), y + 54), 12, fill=MUTED
+            )
+        canvas.text((ROW_X, 180), tag, 34, (255, 235, 60), 864, 650)
+        if t >= starts[0]:
+            current = max(k for k in range(len(lines)) if t >= starts[k])
+            canvas.text((SAFE, 420), lines[current], 56, TEXT, 780, 650)
+        return canvas.done()
+
+    captions = tuple((starts[k], starts[k + 1] - 0.01, line) for k, line in enumerate(lines))
+    return Shot("worklist", 22.0, render, ((0.0, 0.09, tag), *captions))
 
 
 def end_card(credit: str) -> Shot:
@@ -1049,8 +1139,14 @@ def encode(
     return written
 
 
-def shots(stage: Stage, head: Headline, credit: str) -> list[Shot]:
-    """The nine shots in order."""
+def shots(
+    stage: Stage,
+    head: Headline,
+    credit: str,
+    strict: int | None = None,
+    joint: JointSummary | None = None,
+) -> list[Shot]:
+    """The shots in order; the worklist is left out while there is no joint result."""
     scene = stage.scene
     cache: list[Frame] = []
 
@@ -1064,6 +1160,7 @@ def shots(stage: Stage, head: Headline, credit: str) -> list[Shot]:
         return cache[0]
 
     return [
+        question(),
         hook(scene),
         why(stage),
         anatomy(stage),
@@ -1071,7 +1168,8 @@ def shots(stage: Stage, head: Headline, credit: str) -> list[Shot]:
         answer(stage),
         miss(stage),
         how_it_works(scene, frame3d),
-        results(head),
+        results(head, strict),
+        *([] if joint is None else [worklist(joint)]),
         end_card(credit),
     ]
 

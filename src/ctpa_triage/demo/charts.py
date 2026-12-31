@@ -39,8 +39,8 @@ def headline_text(head: Headline) -> dict[str, str]:
             f"{_of(*large)} large ones but only {_of(*small)} small ones."
         ),
         "size": (
-            f"Clots near the centre of the scan crop were found {_of(*central)} times, clots far "
-            f"from it {_of(*peripheral)} times. Bigger clots are easier."
+            f"Clots near the chest centre were found {_of(*central)} times, clots far from it "
+            f"{_of(*peripheral)} times. Bigger clots are easier."
         ),
         "froc": (
             f"Allowing more false alarms finds more clots. The marked point is the setting used "
@@ -136,13 +136,17 @@ def size_strip(head: Headline) -> str:
             f'<line x1="{x:.1f}" y1="14" x2="{x:.1f}" y2="196" class="grid"/>'
             f'<text x="{x:.1f}" y="214" text-anchor="middle" class="sub">{10.0**tick:g} ml</text>'
         )
-    for value, name in ((head.small_below_mm3, "small"), (head.large_above_mm3, "large")):
+    cuts = (head.small_below_mm3, head.large_above_mm3)
+    for value in cuts:
         x = x_of(value * ML_PER_MM3)
-        parts.append(
-            f'<line x1="{x:.1f}" y1="14" x2="{x:.1f}" y2="196" class="cut"/>'
-            f'<text x="{x:.1f}" y="10" text-anchor="middle" class="sub">{name} | '
-            f"{'medium' if name == 'small' else 'large'}</text>"
-        )
+        parts.append(f'<line x1="{x:.1f}" y1="14" x2="{x:.1f}" y2="196" class="cut"/>')
+    first, second = (x_of(value * ML_PER_MM3) for value in cuts)
+    for x, anchor, name in (
+        (first - 6, "end", "small"),
+        ((first + second) / 2, "middle", "medium"),
+        (second + 6, "start", "large"),
+    ):
+        parts.append(f'<text x="{x:.1f}" y="10" text-anchor="{anchor}" class="sub">{name}</text>')
     return (
         f'<svg class="chart" viewBox="0 0 {width} 226" role="img" '
         f'aria-label="{escape(headline_text(head)["size"])}">{"".join(parts)}</svg>'

@@ -28,8 +28,11 @@ from ctpa_triage.demo.film import (
     ease,
     encode,
 )
+from ctpa_triage.demo.joint import JointSummary, read_joint
 from ctpa_triage.demo.palette import BY_KEY
 from ctpa_triage.demo.scene3d import Camera, Look, Stage, load_scene, mask_mesh, silhouette
+from ctpa_triage.eval.joint import result_path
+from ctpa_triage.eval.layout import EvalLayout
 
 nifti: Any = nib.Nifti1Image
 
@@ -144,6 +147,53 @@ def test_ct_slice_has_the_spine_at_the_bottom(tmp_path: Path) -> None:
     assert film.slice_with_ring(scene, scene.clots[0], 200, (1, 2, 3)).size == (200, 200)
 
 
+SUMMARY = JointSummary(1073, 340, 0.62, 0.58, 0.66, -0.08, 0.02, 0.65, 1.4)
+
+
+def test_joint_result_in_plain_words(tmp_path: Path) -> None:
+    assert read_joint(tmp_path) is None
+    path = result_path(EvalLayout.at(tmp_path))
+    path.parent.mkdir(parents=True)
+    interval = {"value": 0.62, "low": 0.58, "high": 0.66}
+    path.write_text(
+        json.dumps(
+            {
+                "studies": 1073,
+                "positives": 340,
+                "metrics": {
+                    "auroc": interval,
+                    "auroc_minus_baseline": {"value": -0.03, "low": -0.08, "high": 0.02},
+                },
+                "baseline_auroc": 0.65,
+                "alarms_per_negative_scan": 1.4,
+            }
+        )
+    )
+    assert read_joint(tmp_path) == SUMMARY
+    assert "0.62, range 0.58 to 0.66" in SUMMARY.score_text
+    assert "too weak" in SUMMARY.verdict and "No clear difference" in SUMMARY.comparison
+    assert "1.4 false alarms" in SUMMARY.alarm_text
+    assert "chance" in replace(SUMMARY, low=0.49).verdict
+    assert "moderate" in replace(SUMMARY, auroc=0.75).verdict
+    assert "useful" in replace(SUMMARY, auroc=0.85).verdict
+    assert SUMMARY.comparison != replace(SUMMARY, difference_low=0.01).comparison
+    assert replace(SUMMARY, difference_low=0.01).comparison.startswith("Better")
+    assert replace(SUMMARY, difference_high=-0.01).comparison.startswith("Worse")
+
+
+def test_ring_snaps_to_a_clot_voxel_on_its_slice(tmp_path: Path) -> None:
+    directory, findings = write_export(tmp_path)
+    clot = load_scene(directory, findings).clots[0]
+    # Two far-apart branches: the centroid lies between them, outside the clot.
+    branched = replace(
+        clot,
+        voxels=np.array([[2, 2, 7], [3, 2, 7], [20, 2, 7], [5, 5, 9]]),
+        centre=np.array([12.0, 3.0, 12.0]),
+    )
+    assert film.slice_of(branched) == 7  # slice 8 holds no voxel; 7 is the nearest that does
+    assert film.ring_point(branched) == (3, 2)
+
+
 def test_every_shot_renders_at_key_moments(tmp_path: Path) -> None:
     directory, findings = write_export(tmp_path)
     scene = load_scene(directory, findings)
@@ -151,6 +201,7 @@ def test_every_shot_renders_at_key_moments(tmp_path: Path) -> None:
     try:
         listed = film.shots(stage, small_head(), "credit")
         assert [s.name for s in listed] == [
+            "question",
             "hook",
             "why",
             "anatomy",
@@ -161,7 +212,15 @@ def test_every_shot_renders_at_key_moments(tmp_path: Path) -> None:
             "results",
             "end",
         ]
+        judged = film.shots(stage, small_head(), "credit", 4, SUMMARY)
+        assert [s.name for s in judged][-3:] == ["results", "worklist", "end"]
+        for name in ("results", "worklist"):
+            shot = next(s for s in judged if s.name == name)
+            for k in range(20):  # the layout check runs inside render()
+                assert shot.render((k + 0.5) / 20).shape == (film.HEIGHT, film.WIDTH, 3)
+            assert shot.captions
         moments = {
+            "question": (0.0, 0.9),
             "hook": (0.0, 1.0),
             "why": (0.0, 0.1, 0.3, 0.6, 0.85, 0.95, 0.999),
             "anatomy": (0.05, 0.3, 0.55, 0.9),
@@ -178,7 +237,7 @@ def test_every_shot_renders_at_key_moments(tmp_path: Path) -> None:
                 assert frame.shape == (film.HEIGHT, film.WIDTH, 3), (shot.name, t)
         captions: list[tuple[float, float, str]] = []
         starts: dict[str, tuple[float, float]] = {}
-        frames = list(film.storyboard(listed[:2], scale=0.02, captions=captions, starts=starts))
+        frames = list(film.storyboard(listed[1:3], scale=0.02, captions=captions, starts=starts))
         assert set(starts) == {"hook", "why"}
         assert len(frames) == 9 and captions
         assert len(list(film.storyboard(listed[-1:], scale=0.02))) == 4

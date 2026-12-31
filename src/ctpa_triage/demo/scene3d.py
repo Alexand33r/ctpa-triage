@@ -42,6 +42,7 @@ class ClotMesh:
     centre: NDArray[np.float64]
     volume_ml: float
     central: bool
+    voxels: NDArray[np.int64]  # (n, 3) indices of the mask in file (x, y, z) order
 
 
 @dataclass
@@ -113,7 +114,8 @@ def _instances(
 ) -> list[ClotMesh]:
     out = []
     for item in items:
-        mesh = mask_mesh(labels == item["id"], smooth=True)
+        mask = labels == item["id"]
+        mesh = mask_mesh(mask, smooth=True)
         if mesh is None:
             continue
         out.append(
@@ -124,6 +126,7 @@ def _instances(
                 _anchor(mesh),
                 float(item["volume_ml"]),
                 bool(item.get("central", False)),
+                np.argwhere(mask),
             )
         )
     del key

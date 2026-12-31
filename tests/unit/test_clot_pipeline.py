@@ -280,6 +280,8 @@ def test_train_evaluate_and_report(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert "Found " in report
     assert "false alarms over" in report
     assert "Stricter rule: " in report
+    assert 0 <= (run_module.strict_count(derived) or 0) <= 100
+    assert run_module.strict_count(Derived(tmp_path / "empty")) is None
     assert "near the chest centre" in report
     assert "Dice, missed counted as 0" in report
     for path in derived.pred.glob("*.npz"):

@@ -14,6 +14,7 @@ from ctpa_triage import cli as cli_module
 from ctpa_triage.cli import app
 from ctpa_triage.clot.headline import GRID, ClotOutcome, Headline
 from ctpa_triage.demo.content import HOW_BUILT, REPO, STAGES
+from ctpa_triage.demo.joint import JointSummary
 from ctpa_triage.demo.nrrd import NrrdError, NrrdVolume, read_nrrd
 from ctpa_triage.demo.page import StudyEntry, build_page
 from ctpa_triage.demo.stages import (
@@ -208,6 +209,22 @@ def test_page_has_aggregates_attribution_and_no_external_request() -> None:
     assert "False alarm" in page
     assert 'src="http' not in page
     assert 'href="http' in page
+
+
+def test_page_shows_the_strict_rule_and_the_joint_result() -> None:
+    joint = JointSummary(1073, 340, 0.62, 0.58, 0.66, -0.08, 0.02, 0.65, 1.4)
+    page = build_page([], [finding("001")], synthetic_head(), 17, joint)
+    for text in ("17 of 30", "Do the two halves meet?", "too weak", "1.4 false alarms"):
+        assert text in page
+    for text in ('id="where"', 'id="how-sure"', 'id="is-there"', "Where the two meet"):
+        assert text in page
+    assert "no external validation" not in page
+    assert "only yes or no was tested" in page
+    bare = build_page([], None, synthetic_head())
+    assert "Do the two halves meet?" not in bare
+    assert "Two ways of counting" not in bare
+    assert "no external validation" in bare
+    assert 'id="where"' not in bare
 
 
 def test_page_without_results_findings_or_studies() -> None:

@@ -33,12 +33,14 @@ from ctpa_triage.clot.run import (
     evaluate_fold,
     operating_threshold,
     prepare_all,
+    strict_count,
     train_one,
     validation_thresholds,
 )
 from ctpa_triage.clot.train import TrainConfig, load_model
 from ctpa_triage.clot.vessels import VesselError, segment_all
 from ctpa_triage.demo.film import FilmError, encode, shots, srt, storyboard
+from ctpa_triage.demo.joint import read_joint
 from ctpa_triage.demo.nrrd import NrrdError, read_labels, read_nrrd
 from ctpa_triage.demo.page import StudyEntry, build_page
 from ctpa_triage.demo.release import add_music, cut_loop, poster, probe_seconds
@@ -632,7 +634,11 @@ def demo_build_command(
     head = _headline(Derived(settings.data_dir, version))
     if head is None:
         typer.echo("no result files found: the page is written without the result charts")
-    (out / "index.html").write_text(build_page(entries, findings, head))
+    strict = None if head is None else strict_count(Derived(settings.data_dir, version))
+    joint = read_joint(settings.data_dir)
+    if joint is None:
+        typer.echo("no joint result yet: the page is written without it")
+    (out / "index.html").write_text(build_page(entries, findings, head, strict, joint))
     typer.echo(f"wrote {out / 'index.html'}")
 
 
@@ -691,7 +697,13 @@ def demo_film_command(
         target.parent.mkdir(parents=True, exist_ok=True)
         captions: list[tuple[float, float, str]] = []
         starts: dict[str, tuple[float, float]] = {}
-        shot_list = shots(stage, head, f"{FILM_CREDIT} {music_credit}".strip())
+        shot_list = shots(
+            stage,
+            head,
+            f"{FILM_CREDIT} {music_credit}".strip(),
+            strict_count(derived),
+            read_joint(derived.cadpe.parent),
+        )
         silent = target.with_name(f"{target.stem}-silent.mp4")
         frames = encode(storyboard(shot_list, captions=captions, starts=starts), silent)
         target.with_suffix(".srt").write_text(srt(captions))

@@ -1,6 +1,7 @@
 """Build the self-contained static demo page (``docs/demo/index.html``)."""
 
 import json
+import math
 from dataclasses import dataclass
 from html import escape
 
@@ -16,7 +17,9 @@ from ctpa_triage.demo.charts import (
 from ctpa_triage.demo.content import (
     ATTRIBUTION,
     BASELINE_AUROC,
+    BRANCHES,
     HOW_BUILT,
+    LIMIT_AFTER_JOINT,
     LIMITS,
     MASK_STATUS,
     REPO,
@@ -24,6 +27,7 @@ from ctpa_triage.demo.content import (
     STAGES,
     TEST_STUDIES,
 )
+from ctpa_triage.demo.joint import JointSummary
 from ctpa_triage.demo.viewer import STYLE as VIEWER_STYLE
 from ctpa_triage.demo.viewer import colour_variables, script, viewer_section
 
@@ -54,6 +58,7 @@ font:13px system-ui,sans-serif}
 .bad{border-color:#9a3412;background:#fff7ed}
 .flow{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;margin:.5rem 0}
 .flow .arrow{color:#57606a}
+.branch{margin:.7rem 0 .2rem;font-weight:600}
 .how button{background:#fff}
 .how .panel{border:1px solid #d0d7de;border-radius:8px;padding:.6rem 1rem;margin:.6rem 0}
 .how .panel[hidden]{display:none}
@@ -117,14 +122,18 @@ def _bars(rows: tuple[tuple[str, int], ...], title: str) -> str:
     return "".join(parts)
 
 
-def _intervals() -> str:
-    low_axis, high_axis = 0.4, 0.8
+def _intervals(joint: JointSummary | None) -> str:
+    rows = list(BASELINE_AUROC)
+    if joint is not None:
+        rows.append(("Clot model, trained on CAD-PE only", joint.auroc, joint.low, joint.high))
+    low_axis = min(0.4, math.floor(min(row[2] for row in rows) * 10) / 10)
+    high_axis = max(0.8, math.ceil(max(row[3] for row in rows) * 10) / 10)
 
     def position(value: float) -> float:
         return 100 * (value - low_axis) / (high_axis - low_axis)
 
     parts = ['<div role="img" aria-label="Test AUROC with 95% intervals">']
-    for label, value, low, high in BASELINE_AUROC:
+    for label, value, low, high in rows:
         parts.append(
             f'<div class="row"><span>{escape(label)}<br>'
             f"<small>{value:.2f} ({low:.2f} to {high:.2f})</small></span>"
@@ -162,13 +171,19 @@ if(slider){
 
 def _flow() -> str:
     arrow = '<span class="arrow" aria-hidden="true">&rarr;</span>'
-    buttons = arrow.join(
-        f'<button type="button" data-stage="{key}" aria-expanded="false" '
-        f'aria-controls="panel-{key}">{escape(title)}</button>'
-        for key, title, *_ in HOW_BUILT
-    )
-    label = "The pipeline, one button per stage"
-    return f'<div class="flow" role="group" aria-label="{label}">{buttons}</div>'
+    titles = {key: title for key, title, *_ in HOW_BUILT}
+    rows = []
+    for branch, keys in BRANCHES:
+        buttons = arrow.join(
+            f'<button type="button" data-stage="{key}" aria-expanded="false" '
+            f'aria-controls="panel-{key}">{escape(titles[key])}</button>'
+            for key in keys
+        )
+        rows.append(
+            f'<p class="branch">{escape(branch)}</p>'
+            f'<div class="flow" role="group" aria-label="{escape(branch)}">{buttons}</div>'
+        )
+    return "".join(rows)
 
 
 def _panels() -> str:
@@ -206,12 +221,13 @@ def _slider(entry: StudyEntry) -> str:
     )
 
 
-def _results(head: Headline) -> str:
+def _results(head: Headline, strict: int | None) -> str:
     text = headline_text(head)
     total = len(head.clots)
     return (
-        "<h2>How well does it find clots?</h2>"
+        '<h2 id="how-sure">How sure can we be?</h2>'
         f'<p class="big">{escape(text["lead"])}</p>'
+        f"{_rules(head, strict)}"
         f"<p>{escape(text['large'])} {escape(text['small'])} These are whole counts of the "
         f"{total} clots marked in CAD-PE, over {head.scans} scans. Each model was judged on "
         "scans it never saw. The false alarm rate is the one actually observed at the setting "
@@ -230,19 +246,43 @@ def _results(head: Headline) -> str:
     )
 
 
-def _rspect() -> str:
+def _rules(head: Headline, strict: int | None) -> str:
+    if strict is None:
+        return ""
+    total = len(head.clots)
     return (
-        '<div class="card"><h3>A separate result: triage on the RSPECT research data</h3>'
+        f"<p><b>Two ways of counting a hit:</b> {head.found} of {total} when the model touches "
+        f"the clot at all, {strict} of {total} when one region the model marks must cover at "
+        "least a tenth of the clot.</p>"
+    )
+
+
+def _joint(joint: JointSummary | None) -> str:
+    if joint is None:
+        return ""
+    text = (
+        f"The clot model, trained on CAD-PE only, was then tried on the same {joint.studies:,} "
+        f"studies, {joint.positives:,} of them with a pulmonary embolism. {joint.score_text} "
+        f"{joint.verdict} {joint.comparison} {joint.alarm_text}"
+    )
+    return f"<p><b>Do the two halves meet?</b> {escape(text)}</p>"
+
+
+def _rspect(joint: JointSummary | None) -> str:
+    return (
+        '<h2 id="is-there">Is there a clot?</h2>'
+        '<div class="card"><h3>Triage on the RSPECT research data</h3>'
         "<p>A different dataset and a different question: does a scan show any pulmonary "
         f"embolism at all? On {TEST_STUDIES:,} test studies a frozen image encoder with a linear "
         "probe reaches an AUROC of 0.65 (0.62 to 0.68), where 0.5 is chance. This is a modest "
         "first baseline, not a clinical tool. Aggregates only; no RSPECT image or prediction is "
-        "shown.</p>" + _intervals() + "</div>"
+        "shown.</p>" + _joint(joint) + _intervals(joint) + "</div>"
     )
 
 
-def _limits() -> str:
-    items = "".join(f"<li>{escape(item)}</li>" for item in LIMITS)
+def _limits(joint: JointSummary | None) -> str:
+    limits = LIMITS if joint is None else (*LIMITS[:-1], LIMIT_AFTER_JOINT)
+    items = "".join(f"<li>{escape(item)}</li>" for item in limits)
     return f'<div class="card bad"><h2>What it cannot do</h2><ul>{items}</ul></div>'
 
 
@@ -250,6 +290,8 @@ def build_page(
     studies: list[StudyEntry],
     findings: list[dict[str, object]] | None = None,
     head: Headline | None = None,
+    strict: int | None = None,
+    joint: JointSummary | None = None,
 ) -> str:
     """Return the page: viewer, results, how it was built, limits and the engineer details."""
     viewer = viewer_section(findings, VIEWER_NOTE) if findings else ""
@@ -258,12 +300,13 @@ def build_page(
         if findings
         else ""
     )
-    results = _results(head) if head else ""
+    results = _results(head, strict) if head else ""
     slider = _slider(studies[0]) if studies else ""
+    where = '<h2 id="where">Where is it?</h2>' if viewer else ""
     built = (
         '<section class="how"><h2>How it was built</h2>'
-        "<p>Each stage below is real code in this repository. Pick one to see what it does and "
-        "why.</p>"
+        "<p>Two datasets, one preprocessing, and one test where they meet. Each stage is real "
+        "code in this repository. Pick one to see what it does and why.</p>"
         f"{_flow()}{_panels()}</section>"
     )
     engineers = (
@@ -287,20 +330,20 @@ def build_page(
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:,">
-<title>Where is the clot? An AI model against the radiologist</title>
+<title>Is there a clot? Where is it? How sure can we be?</title>
 <style>{colour_variables()}{STYLE}{VIEWER_STYLE}</style>
 </head>
 <body>
-<h1>Where is the clot? An AI model against the radiologist</h1>
+<h1>Is there a clot? Where is it? How sure can we be?</h1>
 <p class="lead">A pulmonary embolism is a blood clot in the lungs. Spin three CT scans the model
 never saw in training and compare its answer with the doctor's marks.</p>
 <p class="note">Research use only. Not a medical device. No RSPECT image or prediction is shown
 (its license forbids it).</p>
-{viewer}
+{where}{viewer}
 {results}
-{_rspect() if head else ""}
+{_rspect(joint) if head else ""}
 {built}
-{_limits()}
+{_limits(joint)}
 {engineers}
 <footer>{escape(ATTRIBUTION)} 3D viewer: niivue (BSD-2-Clause).
 Vessel tree: TotalSegmentator lung_vessels (Apache-2.0; Wasserthal et al., Radiology: AI 2023;

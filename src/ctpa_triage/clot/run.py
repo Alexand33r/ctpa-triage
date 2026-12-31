@@ -255,6 +255,14 @@ def strict_found(
     return found
 
 
+def strict_count(derived: Derived) -> int | None:
+    """:func:`strict_found` of the model's saved test results, or None when it cannot be told."""
+    folds = _load_results(derived, "model")
+    if not folds:
+        return None
+    return strict_found(derived, folds, validation_thresholds(derived, OPERATING_FP))
+
+
 def build_report(derived: Derived) -> str:
     """Render the aggregate localization results for every method with results on disk."""
     lines = [

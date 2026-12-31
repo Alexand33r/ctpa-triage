@@ -61,7 +61,15 @@ ATTRIBUTION = (
 
 REPO = "https://github.com/Alexand33r/ctpa-triage/blob/main/"
 
-# Pipeline stages of "How it was built": key, title, field, dataset, plain words, the main
+# "How it was built" as rows of stage keys: the two branches and where they meet.
+BRANCHES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("RSPECT: is there a clot?", ("arrive", "checked", "cleaned", "probe")),
+    ("CAD-PE: where is it?", ("marks", "cleaned", "network", "map")),
+    ("Where the two meet", ("joint",)),
+    ("For everyone", ("click",)),
+)
+
+# Stages of "How it was built": key, title, field, dataset, plain words, the main
 # design decision and the code or ADR that holds it. Counts are the published run facts
 # (docs/data.md, ADR 0002, ADR 0005).
 HOW_BUILT: tuple[tuple[str, str, str, str, str, str, str, str], ...] = (
@@ -105,6 +113,30 @@ HOW_BUILT: tuple[tuple[str, str, str, str, str, str, str, str], ...] = (
         "src/ctpa_triage/preprocessing/transform.py",
     ),
     (
+        "probe",
+        "Yes or no baseline",
+        "Data science",
+        "RSPECT",
+        "A frozen, pretrained image encoder turns slabs of each scan into numbers, and a linear "
+        "model says whether the scan shows a pulmonary embolism. The test split was locked until "
+        "the end.",
+        "Decision: a simple, honest baseline first, with a check that metadata alone cannot "
+        "do the job.",
+        "ADR 0004: embedding baseline",
+        "docs/decisions/0004-embedding-baseline.md",
+    ),
+    (
+        "marks",
+        "Marked scans",
+        "Data quality",
+        "CAD-PE",
+        "91 openly licensed CT scans with clot masks drawn by radiologists, at least one per "
+        "scan. 89 of them contain clots.",
+        "Decision: keep a second, open dataset for everything that is shown.",
+        "data notes",
+        "docs/data.md",
+    ),
+    (
         "network",
         "3D neural network",
         "Machine learning",
@@ -132,6 +164,17 @@ HOW_BUILT: tuple[tuple[str, str, str, str, str, str, str, str], ...] = (
         "docs/clot-results.md",
     ),
     (
+        "joint",
+        "Clot model on RSPECT",
+        "Machine learning",
+        "RSPECT and CAD-PE",
+        "Here the two branches meet. The clot model, trained only on CAD-PE, scores the RSPECT "
+        "test studies. Nothing is trained or tuned on them, and only totals are published.",
+        "Decision: write the protocol before any score and score the test studies once.",
+        "ADR 0006: joining experiment",
+        "docs/decisions/0006-joining-experiment.md",
+    ),
+    (
         "click",
         "You can click it",
         "Software",
@@ -150,4 +193,8 @@ LIMITS = (
     "89 of the 91 scans contain clots, so this is not a test for whether someone has a "
     "pulmonary embolism.",
     "One dataset, no external validation.",
+)
+# Replaces the last limit once the clot model has been tried on RSPECT.
+LIMIT_AFTER_JOINT = (
+    "Clot locations are checked on one dataset only; elsewhere only yes or no was tested."
 )
