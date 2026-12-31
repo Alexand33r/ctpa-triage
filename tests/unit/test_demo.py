@@ -204,7 +204,7 @@ def test_page_has_aggregates_attribution_and_no_external_request() -> None:
         assert f'id="panel-{item[0]}"' in page
         assert f"{REPO}{item[7]}" in page
     assert page.count('<svg class="chart"') == 3
-    assert "A separate result" in page
+    assert "Triage on the RSPECT research data" in page
     assert "Doctor marked it and the model found it" in page
     assert "False alarm" in page
     assert 'src="http' not in page
@@ -229,7 +229,7 @@ def test_page_shows_the_strict_rule_and_the_joint_result() -> None:
 
 def test_page_without_results_findings_or_studies() -> None:
     page = build_page([])
-    assert "A separate result" not in page
+    assert "Triage on the RSPECT research data" not in page
     assert "niivue.umd.js" not in page
     assert 'id="step-slider"' not in page
     assert "What it cannot do" in page

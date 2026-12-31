@@ -675,8 +675,6 @@ def demo_build_command(
         typer.echo("no result files found: the page is written without the result charts")
     strict = None if head is None else _strict(Derived(settings.data_dir, version))
     joint = read_joint(settings.data_dir)
-    if joint is None:
-        typer.echo("no joint result yet: the page is written without it")
     (out / "index.html").write_text(build_page(entries, findings, head, strict, joint))
     typer.echo(f"wrote {out / 'index.html'}")
 
