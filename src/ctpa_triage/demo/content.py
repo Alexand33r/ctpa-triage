@@ -154,7 +154,9 @@ HOW_BUILT: tuple[tuple[str, str, str, str, str, str, str, str], ...] = (
         "Clot map",
         "Data science",
         "CAD-PE",
-        "The voxel marks are grouped into candidate clots and scored. The threshold of each "
+        "The voxel marks are grouped into candidate clots and scored. A vessel filter lowers "
+        "or drops marks far from the lung arteries, and was kept because it helped on average. "
+        "The threshold of each "
         "model is set on that model's own validation scans, never on the scans it is judged on. "
         "A simple intensity rule serves as a baseline, and failures are broken down by clot size "
         "and position.",

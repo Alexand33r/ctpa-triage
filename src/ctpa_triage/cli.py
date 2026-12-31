@@ -623,6 +623,14 @@ def _headline(derived: Derived) -> Headline | None:
     return compute(load_results(derived.results), read_folds(derived.folds), thresholds)
 
 
+def _strict(derived: Derived) -> int | None:
+    """Clots found under the stricter coverage rule by the same system as the headline."""
+    if final_system(derived) is None:
+        return strict_count(derived)
+    rows = json.loads((derived.results / "anatomy.json").read_text())
+    return sum(int(row["strict_found"]) for row in rows)
+
+
 @demo_app.command("build")
 def demo_build_command(
     case: Annotated[
@@ -665,7 +673,7 @@ def demo_build_command(
     head = _headline(Derived(settings.data_dir, version))
     if head is None:
         typer.echo("no result files found: the page is written without the result charts")
-    strict = None if head is None else strict_count(Derived(settings.data_dir, version))
+    strict = None if head is None else _strict(Derived(settings.data_dir, version))
     joint = read_joint(settings.data_dir)
     if joint is None:
         typer.echo("no joint result yet: the page is written without it")
@@ -717,8 +725,9 @@ def demo_film_command(
     subtitle file next to ``--out``.
     """
     derived = Derived(_settings().data_dir)
-    results = load_results(derived.results)
-    head = compute(results, read_folds(derived.folds), validation_thresholds(derived, OPERATING_FP))
+    head = _headline(derived)
+    if head is None:
+        raise _fail("cannot render the film: no result files")
     case_id = case or select_cases(head)[0]
     _check_cases([case_id])
     target = out or derived.root.parent / "demo" / "clot-film.mp4"
@@ -732,7 +741,7 @@ def demo_film_command(
             stage,
             head,
             f"{FILM_CREDIT} {music_credit}".strip(),
-            strict_count(derived),
+            _strict(derived),
             read_joint(derived.cadpe.parent),
         )
         silent = target.with_name(f"{target.stem}-silent.mp4")

@@ -19,6 +19,7 @@ from ctpa_triage.clot.headline import (
     load_results,
     select_cases,
 )
+from ctpa_triage.clot.run import Derived
 from ctpa_triage.demo import film
 from ctpa_triage.demo.film import (
     SAFE,
@@ -427,17 +428,29 @@ def test_headline_numbers_groups_and_selection(tmp_path: Path) -> None:
     assert len(select_cases(Headline(two, 1, 1, 1.0, 1.0, [np.zeros(81)] * 5))) == 2
 
 
+def test_strict_count_follows_the_published_system(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    derived = Derived(tmp_path)
+    assert cli_module._strict(derived) is None
+    derived.results.mkdir(parents=True)
+    (derived.results / "anatomy.json").write_text(
+        json.dumps([{"strict_found": 2}, {"strict_found": 3}])
+    )
+    monkeypatch.setattr(cli_module, "final_system", lambda _derived: object())
+    assert cli_module._strict(derived) == 5
+
+
 def test_cli_film(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CTPA_ARCHIVE_URL", "https://archive.invalid/x.zip")
     monkeypatch.setenv("CTPA_DATA_DIR", str(tmp_path / "data"))
     runner = CliRunner()
     cases, folds = make_results()
-    monkeypatch.setattr(cli_module, "load_results", lambda *_a: cases)
-    monkeypatch.setattr(cli_module, "read_folds", lambda *_a: folds)
-    monkeypatch.setattr(
-        cli_module, "validation_thresholds", lambda *_a: dict.fromkeys(range(5), 0.5)
-    )
+    head = compute(cases, folds, dict.fromkeys(range(5), 0.5))
+    assert runner.invoke(app, ["demo", "film"]).exit_code == 1  # no result files yet
+    monkeypatch.setattr(cli_module, "_headline", lambda _derived: head)
+    monkeypatch.setattr(cli_module, "_strict", lambda _derived: 7)
     source = tmp_path / "3d"
     source.mkdir()
     (source / "findings.json").write_text(json.dumps([{"case_id": "c01"}]))
