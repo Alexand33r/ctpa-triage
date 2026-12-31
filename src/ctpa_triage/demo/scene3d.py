@@ -4,7 +4,7 @@ Meshes are for display only: masks are lightly smoothed before the surface is ex
 metric anywhere is computed from them.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +13,9 @@ import numpy as np
 import pyvista as pv
 from numpy.typing import NDArray
 from scipy import ndimage
+from scipy.spatial import cKDTree
 
+from ctpa_triage.demo.flow import Flow, centreline
 from ctpa_triage.demo.palette import BY_KEY, Rgb
 
 VOXEL_MM = 1.5
@@ -56,6 +58,7 @@ class Scene:
     marks: NDArray[np.uint8]
     lungs: NDArray[np.bool_]
     findings: dict[str, Any] = field(default_factory=dict)
+    flow: Flow | None = None
 
     @property
     def focal(self) -> tuple[float, float, float]:
@@ -159,7 +162,17 @@ def load_scene(case_dir: Path, findings: dict[str, Any]) -> Scene:
         read_mask(case_dir / "clots.nii.gz"), read_mask(case_dir / "model_regions.nii.gz"), findings
     )
     lungs = read_mask(case_dir / "lungs.nii.gz") > 0
-    return Scene(case_dir.name, anatomy, clots, alarms, centre, radius, ct, marks, lungs, findings)
+    flow = _flow(read_mask(case_dir / "lung_arteries.nii.gz") > 0, clots)
+    return Scene(
+        case_dir.name, anatomy, clots, alarms, centre, radius, ct, marks, lungs, findings, flow
+    )
+
+
+def _flow(arteries: NDArray[np.bool_], clots: list[ClotMesh]) -> Flow | None:
+    """The route to the largest marked clot that lies in the artery tree, if there is one."""
+    order = sorted(range(len(clots)), key=lambda k: -clots[k].volume_ml)
+    found = centreline(arteries, [clots[k].centre for k in order], VOXEL_MM)
+    return None if found is None else replace(found, clot_index=order[found.clot_index])
 
 
 MARK_CODES = {"found": 1, "missed": 2, "false_alarm": 3}
@@ -220,6 +233,12 @@ class Stage:
         for alarm in scene.alarms:
             name = f"alarm{alarm.ident}"
             self.actors[name] = self._add(name, alarm.mesh, BY_KEY["false_alarm"].color, "alarm")
+        self.cells: dict[str, Any] = {}
+        if scene.flow is not None and "arteries" in scene.anatomy:
+            behind, rest = split_wall(scene.anatomy["arteries"], scene.flow)
+            for key, piece in (("wall_rest", rest), ("wall_behind", behind)):
+                if piece is not None:
+                    self.actors[key] = self._add(key, piece, BY_KEY["arteries"].color, key)
         low, high = scene.centre - scene.radius, scene.centre + scene.radius
         plane = pv.Plane(
             center=(*scene.centre[:2], low[2]),
@@ -252,6 +271,8 @@ class Stage:
 
     def apply(self, looks: dict[str, Look], clot_colors: dict[str, Rgb] | None = None) -> None:
         """Show, hide and style layers. Keys not listed are hidden."""
+        for cells in self.cells.values():
+            cells.SetVisibility(False)
         for key, actor in self.actors.items():
             if key == "plane":
                 continue
@@ -267,6 +288,31 @@ class Stage:
             prop.SetAmbient(0.25 + 0.55 * look.emphasis)
             chosen = (clot_colors or {}).get(key, self.base_colors[key])
             prop.SetColor([c / 255 for c in chosen])
+
+    def set_cells(self, key: str, points: NDArray[np.float64], color: Rgb, size_mm: float) -> None:
+        """Show small round particles (blood cells) at ``points``; ``size_mm`` is their diameter.
+
+        Call after ``apply``, which hides every particle layer. No points hides the layer.
+        """
+        old = self.cells.pop(key, None)
+        if old is not None:
+            self.plotter.remove_actor(old)
+        if len(points) == 0:
+            return
+        height = float(self.size[1])
+        view = np.deg2rad(self.plotter.camera.GetViewAngle())
+        eye = np.asarray(self.plotter.camera_position[0], dtype=np.float64)
+        near = float(np.linalg.norm(points - eye, axis=1).mean())
+        pixels = max(2.0, size_mm * height / (2.0 * np.tan(view / 2.0) * max(near, 1.0)))
+        actor = self.plotter.add_mesh(
+            pv.PolyData(np.asarray(points, dtype=np.float64)),
+            color=[c / 255 for c in color],
+            render_points_as_spheres=True,
+            point_size=float(pixels),
+            ambient=0.6,
+            lighting=False,
+        )
+        self.cells[key] = actor
 
     def set_camera(self, camera: Camera) -> None:
         """Place the camera on an orbit around ``camera.focal``."""
@@ -335,6 +381,29 @@ class Stage:
     def close(self) -> None:
         """Release the window."""
         self.plotter.close()
+
+
+def split_wall(mesh: pv.PolyData, flow: Flow) -> tuple[pv.PolyData | None, pv.PolyData | None]:
+    """Split the artery surface into the part behind the clot and the rest (display only)."""
+    if len(flow.behind) == 0:
+        return None, mesh
+    points = np.asarray(mesh.points, dtype=np.float64)
+    near_behind = np.asarray(cKDTree(flow.behind).query(points)[0], dtype=np.float64)
+    near_rest = (
+        np.asarray(cKDTree(flow.elsewhere).query(points)[0], dtype=np.float64)
+        if len(flow.elsewhere)
+        else near_behind + 1
+    )
+    behind = near_behind < near_rest
+    pieces: list[pv.PolyData | None] = []
+    for chosen in (behind, ~behind):
+        part = mesh.extract_points(chosen.tolist(), adjacent_cells=False) if chosen.any() else None
+        pieces.append(
+            None
+            if part is None or part.n_points == 0
+            else part.extract_surface(algorithm="dataset_surface")
+        )
+    return pieces[0], pieces[1]
 
 
 def silhouette(frame: NDArray[np.uint8]) -> NDArray[np.bool_]:

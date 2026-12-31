@@ -1,5 +1,6 @@
 # ruff: noqa: PT018
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -162,7 +163,7 @@ def test_every_shot_renders_at_key_moments(tmp_path: Path) -> None:
         ]
         moments = {
             "hook": (0.0, 1.0),
-            "why": (0.5,),
+            "why": (0.0, 0.1, 0.3, 0.6, 0.85, 0.95, 0.999),
             "anatomy": (0.05, 0.3, 0.55, 0.9),
             "marks": (0.1, 0.9),
             "answer": (0.1, 0.4, 0.7, 0.95),
@@ -191,6 +192,53 @@ def test_every_shot_renders_at_key_moments(tmp_path: Path) -> None:
             ).render(0.9)
     finally:
         stage.close()
+
+
+def test_flow_shot_streams_cells_and_passes_the_layout_check(tmp_path: Path) -> None:
+    directory, findings = write_export(tmp_path)
+    scene = load_scene(directory, findings)
+    assert scene.flow is not None
+    stage = Stage(scene, (film.WIDTH, film.HEIGHT))
+    try:
+        assert "wall_rest" in stage.actors
+        shot = film.why(stage)
+        for k in range(20):  # the layout check runs inside render()
+            assert shot.render((k + 0.5) / 20).shape == (film.HEIGHT, film.WIDTH, 3)
+        assert len(shot.captions) == 3
+        stage.set_cells("up", np.array([[10.0, 10.0, 10.0]]), (200, 200, 200), 2.0)
+        assert "up" in stage.cells
+        stage.set_cells("up", np.zeros((0, 3)), (200, 200, 200), 2.0)
+        assert "up" not in stage.cells
+        stage.apply({})  # every particle layer is hidden by apply
+        flow = scene.flow
+        up, behind = film._cells(flow, flow.path, flow.radii, 0.2)
+        late, _ = film._cells(flow, flow.path, flow.radii, 0.95)
+        assert len(up) < len(late) <= film.CELL_COUNT and behind.shape[1] == 3
+        assert abs(film._side_azimuth(flow.path, 10.0)) <= 180.0
+        scene.flow = None
+        with pytest.raises(FilmError, match="no marked clot in a lung artery"):
+            film.why(stage)
+    finally:
+        stage.close()
+
+
+def test_walls_are_only_split_when_there_is_a_route_with_something_behind_it(
+    tmp_path: Path,
+) -> None:
+    directory, findings = write_export(tmp_path)
+    scene = load_scene(directory, findings)
+    assert scene.flow is not None
+    plain = Stage(replace(scene, flow=None), (320, 180))
+    ended = Stage(
+        replace(scene, flow=replace(scene.flow, behind=scene.flow.behind[:0])), (320, 180)
+    )
+    try:
+        assert "wall_rest" not in plain.actors
+        assert "wall_behind" not in ended.actors
+        assert "wall_rest" in ended.actors
+    finally:
+        plain.close()
+        ended.close()
 
 
 def test_layout_rules_and_helpers() -> None:

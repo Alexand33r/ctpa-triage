@@ -17,6 +17,7 @@ from numpy.typing import NDArray
 from PIL import Image, ImageDraw, ImageFont
 
 from ctpa_triage.clot.headline import Headline
+from ctpa_triage.demo.flow import Flow, along, stream
 from ctpa_triage.demo.palette import ARTERIES, BY_KEY, DOCTOR, Layer, Rgb
 from ctpa_triage.demo.scene3d import (
     BACKGROUND,
@@ -347,28 +348,113 @@ def hook(scene: Scene) -> Shot:
     return Shot("hook", 7.0, render, ((0.05, 0.78, sentence), (0.8, 0.98, reveal)))
 
 
-def why() -> Shot:
-    """Shot 2: a schematic of a blocked artery (an illustration, not a scan)."""
-    top = "A clot blocks blood flow to part of the lung."
-    bottom = "A blocked lung artery needs urgent treatment."
+CELLS = Layer(
+    "cells", (214, 226, 246), "Blood cells (animated)", "drawn for the animation", "small dots"
+)
+CELL_COUNT = 150
+CELL_SIZE_MM = 2.0
+LEAD_MM = 150.0  # length of the vessel the animation follows, ending at the clot
+EYE_MM = 120.0  # camera distance while flying along the vessel
+
+
+def _side_azimuth(path: NDArray[np.float64], arc: float) -> float:
+    """Azimuth (degrees) that looks at the vessel from the side at arc length ``arc``."""
+    ends, _ = along(path, np.array([arc - 30.0, arc + 30.0]))
+    direction = ends[1] - ends[0]
+    return float(np.degrees(np.arctan2(-direction[1], direction[0])))
+
+
+def _cells(
+    flow: Flow, path: NDArray[np.float64], radii: NDArray[np.float64], t: float
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Blood-cell positions at progress ``t``: upstream of the clot, and the sparse ones behind."""
+    rng = np.random.default_rng(7)
+    length = float(np.linalg.norm(np.diff(path, axis=0), axis=1).sum())
+    seeds = np.stack([rng.uniform(0.0, 0.5, CELL_COUNT), rng.uniform(4.0, 30.0, CELL_COUNT)], 1)
+    arc = stream(length, seeds, t)
+    visible = arc >= 0
+    points, tangents = along(path, arc[visible])
+    sideways = np.cross(tangents, rng.normal(size=(CELL_COUNT, 3))[visible])
+    sideways /= np.maximum(np.linalg.norm(sideways, axis=1, keepdims=True), 1e-9)
+    steps = np.linalg.norm(np.diff(path, axis=0), axis=1)
+    local = np.interp(arc[visible], np.concatenate([[0.0], np.cumsum(steps)]), radii)
+    upstream = points + sideways * (local * rng.uniform(0.0, 0.5, visible.sum()))[:, None]
+    behind = []
+    for number, route in enumerate(flow.branches):
+        span = float(np.linalg.norm(np.diff(route, axis=0), axis=1).sum())
+        phase = (np.arange(8) / 8.0 + 0.11 * number + 0.15 * t) % 1.0
+        behind.append(along(route, phase * span)[0])
+    return upstream, np.concatenate(behind) if behind else np.zeros((0, 3))
+
+
+def why(stage: Stage) -> Shot:
+    """Shot 2: fly into a real lung artery of the featured scan and watch the flow stop at a clot.
+
+    The flow is an animation along the real vessel centreline, not a measurement.
+    """
+    scene = stage.scene
+    flow = scene.flow
+    if flow is None:
+        raise FilmError(f"scan {scene.case_id}: no marked clot in a lung artery to animate")
+    clot = scene.clots[flow.clot_index]
+    total = flow.length
+    start = max(0.0, total - LEAD_MM)
+    steps = np.linalg.norm(np.diff(flow.path, axis=0), axis=1)
+    arcs = np.concatenate([[0.0], np.cumsum(steps)])
+    keep = arcs >= start
+    path, radii = flow.path[keep], flow.radii[keep]
+    length = total - start
+    first = "A clot blocks blood flow."
+    second = "Behind it, less blood reaches the lung."
+    third = "Many clots block only part of the vessel."
+    tag = "Animation on a real scan, not a measurement."
+    far = orbit(scene, 0.0)
+    eye = max(EYE_MM, 2.2 * clot.mesh.length)
 
     def render(t: float) -> Frame:
-        t = ease(t)
-        canvas = Canvas(blank())
-        d = canvas.draw
-        d.rounded_rectangle((260, 450, 1660, 580), 65, fill=(*ARTERIES.color, 255))
-        clot_x = int(300 + 760 * t)
-        d.ellipse((clot_x, 458, clot_x + 160, 572), fill=(*DOCTOR.color, 255))
-        for k in range(7):
-            x = 300 + ((k * 190 + int(t * 760)) % 700)
-            if x + 44 < clot_x:
-                d.polygon([(x, 500), (x + 44, 515), (x, 530)], fill=(235, 120, 120, 255))
-        canvas.text((SAFE, 60), top, 60, width=1730, weight=650)
-        canvas.text((SAFE, 700), bottom, 60, width=1730, weight=650)
-        canvas.text((SAFE, 900), "Illustration, not a real scan.", 32, MUTED, 900)
+        entry = float(path[0, 0]), float(path[0, 1]), float(path[0, 2])
+        travel = ease(part(t, 0.12, 0.78))
+        lead = max(0.0, length - 30.0) * travel
+        focal, _ = along(path, np.array([lead]))
+        place = (float(focal[0, 0]), float(focal[0, 1]), float(focal[0, 2]))
+        if t > 0.78:
+            u = ease(part(t, 0.78, 0.95))
+            c = clot.centre
+            place = tuple(a + (float(b) - a) * u for a, b in zip(place, c, strict=True))  # type: ignore[assignment]
+        close = Camera(_side_azimuth(path, max(lead, 30.0)), 14.0, eye, place)
+        approach = Camera(close.azimuth, 14.0, eye, entry)
+        camera = fly(far, approach, part(t, 0.0, 0.12)) if t < 0.12 else close
+        fade = ease(part(t, 0.0, 0.12))
+        looks = {
+            "wall_rest": Look(0.72 - 0.5 * fade),
+            "wall_behind": Look((0.72 - 0.5 * fade) * (1.0 - 0.55 * ease(part(t, 0.7, 0.9)))),
+            f"clot{clot.ident}": Look(1.0, emphasis=1.0),
+        }
+        upstream, behind = _cells(flow, path, radii, t)
+        dim = 0.5 * (1.0 - 0.0)
+
+        def notes(canvas: Canvas) -> None:
+            words = first if t < 0.45 else second if t < 0.8 else third
+            canvas.text((SAFE, 56), words, 62, width=LEFT, weight=650, panel=True)
+            canvas.text((SAFE, 330), tag, 32, MUTED, LEFT, panel=True)
+
+        stage.apply(looks, {f"clot{clot.ident}": DOCTOR.color})
+        stage.set_plane(None)
+        stage.set_camera(camera)
+        stage.set_cells("up", upstream, CELLS.color, CELL_SIZE_MM)
+        stage.set_cells(
+            "behind",
+            behind if t > 0.0 else behind[:0],
+            tuple(int(c * dim) for c in CELLS.color),  # type: ignore[arg-type]
+            CELL_SIZE_MM * 0.8,
+        )
+        base = stage.render()
+        canvas = Canvas(base, silhouette(base))
+        notes(canvas)
+        canvas.legend([ARTERIES, CELLS, DOCTOR])
         return canvas.done()
 
-    return Shot("why", 8.0, render, ((0.05, 0.5, top), (0.5, 0.95, bottom)))
+    return Shot("why", 9.0, render, ((0.05, 0.45, first), (0.45, 0.8, second), (0.8, 0.98, third)))
 
 
 # --------------------------------------------------------------------------- 3D shared helpers
@@ -979,7 +1065,7 @@ def shots(stage: Stage, head: Headline, credit: str) -> list[Shot]:
 
     return [
         hook(scene),
-        why(),
+        why(stage),
         anatomy(stage),
         marks(stage),
         answer(stage),
