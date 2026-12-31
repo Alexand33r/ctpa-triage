@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -14,10 +15,15 @@ import typer
 from pydantic import ValidationError
 
 from ctpa_triage import __version__
+from ctpa_triage.clot.anatomy import (
+    artery_distance,
+    filter_candidates,
+    final_system,
+    run_comparison,
+)
 from ctpa_triage.clot.anatomy import build_report as build_anatomy_report
-from ctpa_triage.clot.anatomy import run_comparison
-from ctpa_triage.clot.data import ClotDataError, mask_filename, read_folds
-from ctpa_triage.clot.export import OPERATING_FP_PER_SCAN, export_cases
+from ctpa_triage.clot.data import ClotDataError, PreparedCase, mask_filename, read_folds
+from ctpa_triage.clot.export import OPERATING_FP_PER_SCAN, Refine, export_cases
 from ctpa_triage.clot.headline import (
     OPERATING_FP,
     Headline,
@@ -582,10 +588,35 @@ def _check_cases(cases: list[str]) -> None:
         raise _fail("A --case must be 1 to 8 lowercase letters or digits.")
 
 
+def _export_rules(
+    derived: Derived,
+) -> tuple[Callable[[str], float], Callable[[str, PreparedCase], Refine] | None]:
+    """Threshold and anatomy filter of each scan, matching the headline numbers."""
+    final = final_system(derived)
+    if final is None:
+        return (
+            lambda case_id: operating_threshold(derived, case_id, OPERATING_FP_PER_SCAN),
+            None,
+        )
+    folds = read_folds(derived.folds)
+    vessels = derived.root / "vessels"
+
+    def refine_for(case_id: str, case: PreparedCase) -> Refine:
+        arteries = vessels / f"seg_{case_id}" / "lung_arteries.nii.gz"
+        distance = artery_distance(arteries, case.image.shape)
+        setting = final.settings[folds[case_id]]
+        return lambda candidates: filter_candidates(candidates, distance, setting)
+
+    return (lambda case_id: final.thresholds[folds[case_id]]), refine_for
+
+
 def _headline(derived: Derived) -> Headline | None:
     """Return the numbers of the page from the result files, or ``None`` when there are none."""
     if not derived.results.is_dir():
         return None
+    final = final_system(derived)
+    if final is not None:
+        return compute(final.results, read_folds(derived.folds), final.thresholds)
     thresholds = validation_thresholds(derived, OPERATING_FP)
     return compute(load_results(derived.results), read_folds(derived.folds), thresholds)
 
@@ -853,13 +884,15 @@ def clot_export_command(
     _check_cases(cases)
     derived = Derived(_settings().data_dir)
     try:
+        threshold_for, refine_for = _export_rules(derived)
         findings = export_cases(
             derived.prep,
             derived.pred,
             cases,
             out,
-            lambda case_id: operating_threshold(derived, case_id, OPERATING_FP_PER_SCAN),
+            threshold_for,
             derived.root / "vessels" if vessels else None,
+            refine_for,
         )
     except (ClotDataError, OSError) as error:
         raise _fail(f"cannot export ({type(error).__name__})") from None

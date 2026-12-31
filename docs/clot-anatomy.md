@@ -8,16 +8,16 @@ found and false alarms per scan actually observed at the validation threshold.
 
 | Fold | Setting | Old at 1 FP | New at 1 FP | Difference |
 |---|---|---|---|---|
-| 0 | margin 3 mm, weight 0 | 0.576 | 0.610 | +0.034 |
-| 1 | margin 0 mm, weight 0 | 0.614 | 0.659 | +0.045 |
-| 2 | margin 0 mm, weight 0 | 0.370 | 0.426 | +0.056 |
-| 3 | margin 18 mm, weight 0.5 | 0.475 | 0.475 | +0.000 |
-| 4 | margin 6 mm, weight 0 | 0.340 | 0.340 | +0.000 |
+| 0 | margin 18 mm, weight 0.5 | 0.492 | 0.492 | +0.000 |
+| 1 | margin 0 mm, weight 0 | 0.636 | 0.705 | +0.068 |
+| 2 | margin 18 mm, weight 0 | 0.370 | 0.370 | +0.000 |
+| 3 | margin 6 mm, weight 0 | 0.458 | 0.475 | +0.017 |
+| 4 | margin 18 mm, weight 0.5 | 0.383 | 0.383 | +0.000 |
 
-Mean paired difference at 1 FP per scan: +0.027; 3 of 5 folds improve.
-- At 1 FP per scan: old 0.475, new 0.502.
-- At 2 FP per scan: old 0.532, new 0.567.
-- At 4 FP per scan: old 0.610, new 0.645.
-- Operating point (old): found 144 of 317 clots, 1.25 false alarms per scan on average over folds.
-- Operating point (new): found 155 of 317 clots, 1.19 false alarms per scan on average over folds.
-- Dice of detected clots: old 0.346, new 0.346.
+Mean paired difference at 1 FP per scan: +0.017; 2 of 5 folds improve.
+- At 1 FP per scan: old 0.468, new 0.485.
+- At 2 FP per scan: old 0.550, new 0.553.
+- At 4 FP per scan: old 0.607, new 0.616.
+- Operating point (old): found 144 of 317 clots, 1.17 false alarms per scan on average over folds.
+- Operating point (new): found 153 of 317 clots, 1.10 false alarms per scan on average over folds.
+- Dice of detected clots: old 0.356, new 0.356.
